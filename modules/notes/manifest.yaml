@@ -1,0 +1,13 @@
+name: assistant-notes
+version: 0.1.0
+purpose: Voice notes (F3), birthday and anniversary reminders (F25), shared family lists (F15, admin only for now)
+dependencies: [laptop voice sidecar]
+permissions: [admin only]
+data:
+  file: "%USERPROFILE%/.assistant/data/notes.bin"
+  privacy: personal, encrypted with Windows DPAPI, never committed
+tools: []
+cron: []
+accounts_or_keys: []
+risk: low
+kill_switch: "features.yaml: notes: false"

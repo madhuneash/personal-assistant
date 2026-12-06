@@ -1,0 +1,8 @@
+docs-private/
+*.key
+.env
+.venv/
+__pycache__/
+*.wav
+*.jsonl
+client_secret*.json

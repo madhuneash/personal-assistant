@@ -1,0 +1,4 @@
+# Switch a module off with false, then restart Assistant.
+notes: true
+calendar: true
+linkedin_drafts: true

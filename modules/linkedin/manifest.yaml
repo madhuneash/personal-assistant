@@ -1,0 +1,13 @@
+name: assistant-linkedin
+version: 0.1.0
+purpose: LinkedIn post drafts (F5, drafts only; nothing is posted)
+dependencies: [local model server, Microsoft Edge (picture cards)]
+permissions: [admin only, "reads commit subjects in folders the owner added"]
+data:
+  files: ["%USERPROFILE%/.assistant/drafts/", "%USERPROFILE%/.assistant/linkedin-repos.json"]
+  privacy: plain text outside git, so the owner can edit it
+tools: []
+cron: []
+accounts_or_keys: []
+risk: low
+kill_switch: "features.yaml: linkedin_drafts: false"

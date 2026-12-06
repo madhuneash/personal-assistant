@@ -1,0 +1,24 @@
+[project]
+name = "assistant-phone-gateway"
+version = "0.1.0"
+description = "Assistant phone gateway: paired devices talk to Hermes through local speech-to-text and text-to-speech"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.34",
+    "faster-whisper>=1.1",
+    "kokoro-onnx>=0.4",
+    "piper-tts>=1.3",
+    "sounddevice>=0.5",
+    "sherpa-onnx>=1.12",
+    "numpy>=1.26",
+    "httpx>=0.27",
+    "pyyaml>=6.0",
+    "argon2-cffi>=23.1",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+package = false

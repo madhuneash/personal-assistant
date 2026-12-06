@@ -1,0 +1,13 @@
+name: assistant-calendar
+version: 0.1.0
+purpose: Google Calendar (F4) - read events, add after spoken confirmation
+dependencies: [assistant-notes (date parsing), laptop voice sidecar]
+permissions: [admin only, "Google scope calendar.events", cannot change or delete events]
+data:
+  file: "%USERPROFILE%/.assistant/data/google.bin"
+  privacy: sign-in token, encrypted with Windows DPAPI, never committed
+tools: []
+cron: []
+accounts_or_keys: [Google OAuth desktop client created by the owner]
+risk: medium
+kill_switch: "features.yaml: calendar: false"

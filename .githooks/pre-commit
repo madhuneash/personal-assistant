@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Block private files and likely secrets from being committed.
+fail=0
+if git diff --cached --name-only --diff-filter=ACMR | grep -qE '^docs-private/|(^|/)\.env($|\.)|\.(key|pem|p12|keystore|jks|wav)$|(^|/)auth\.json$'; then
+  echo "pre-commit: private or secret file staged"; fail=1
+fi
+pat='-----BEGIN [A-Z ]*PRIVATE KEY-----|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|hf_[A-Za-z0-9]{30,}|tskey-[A-Za-z0-9-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(api[_-]?key|token|secret|password)["'"'"']?[[:space:]]*[:=][[:space:]]*["'"'"'][A-Za-z0-9_+/=-]{16,}["'"'"']'
+hits=$(git diff --cached -U0 --no-color | grep -E '^\+' | grep -vE '^\+\+\+ ' | grep -ciE -e "$pat")
+if [ "$hits" -gt 0 ]; then echo "pre-commit: $hits line(s) look like secrets"; fail=1; fi
+exit $fail
