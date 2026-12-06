@@ -42,6 +42,30 @@ phone app  ─► phone-gateway ─┘                │
                          text-to-speech ─► laptop speaker or phone
 ```
 
+## Using it with your own local agent
+
+You don't need Hermes. The laptop voice and the phone gateway talk to any **OpenAI-compatible** server
+that streams `/v1/chat/completions`: Ollama, llama.cpp's server, vLLM or LM Studio. In
+`sidecars/laptop-voice/config.yaml`, under `agent:`:
+
+- `base_url`: your server, for example `http://127.0.0.1:11434/v1` for Ollama.
+- `key_command`: a command that prints the API key. A server without keys still needs one that prints
+  something, for example `["cmd", "/c", "echo", "none"]`.
+- `voice_prompt`: who the assistant is and how it talks.
+
+With a plain model server you get conversation, the modules and voice recognition. Memory, web search
+and tools come from an agent such as Hermes.
+
+## Money tracker
+
+[Money tracker](../../../money-tracker) is a separate, read-only spend tracker for
+your bank statements, with a Windows dashboard and an Android app. It works fully on its own. It can
+also give this assistant (or any agent that supports **MCP** tools) read-only tools for your totals,
+spending and budgets. Its `personal-agent/money_tracker_bridge.py` is added to the agent as an MCP
+server, so you can ask "how much did I spend on groceries this month?" by voice. The tools are off
+until you turn them on, and they work with a local model only. Setup:
+[money tracker's assistant guide](../../../money-tracker/blob/main/docs/ASSISTANT.md).
+
 ## Running the tests
 
 Needs [uv](https://docs.astral.sh/uv/) and, for the phone app, Flutter.
@@ -67,6 +91,11 @@ imports. All test data is invented.
   `sidecars/phone-gateway/pair.cmd`.
 - New app art: `uv run --no-project --with pillow python scripts/make-app-art.py`.
 
+## Bugs and suggestions
+
+Found a bug, or have an idea? Open an [issue](../../issues/new/choose): there are forms for both.
+Pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Keeping private things out
 
 - Personal notes and the private word list live in `docs-private/`, which git ignores.
@@ -74,3 +103,9 @@ imports. All test data is invented.
   `docs-private/denylist.txt` (one word or phrase per line).
 - The pre-commit hook in `.githooks/` blocks keys, `.env` files, recordings and likely secrets. Turn it on
   once with `git config core.hooksPath .githooks`.
+
+## Licence
+
+[MIT](LICENSE). Use it, change it and share it freely. It comes with no warranty. It is a personal project
+shared as it is: the setup scripts assume Windows 11 with Ubuntu in WSL2 and an NVIDIA GPU, and may need
+changes for other machines.
