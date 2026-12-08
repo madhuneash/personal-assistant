@@ -12,6 +12,7 @@ Privacy rules this file enforces:
 from __future__ import annotations
 
 import json
+import math
 import os
 import queue
 import re
@@ -37,6 +38,7 @@ for _s in (sys.stdout, sys.stderr):
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # start.cmd runs Python with -I, which leaves the script folder off the path
 from speech_text import SentenceStream  # noqa: E402
+from telemetry import StageTimer  # noqa: E402
 from wake_stt import SttWake, match_wake  # noqa: E402
 from waiting import WaitUpdates  # noqa: E402
 from waitplan import WaitPlanner, needs_reasoning  # noqa: E402
@@ -217,10 +219,25 @@ class STT:
 
     def transcribe(self, audio_i16: np.ndarray, quick: bool = False) -> str:
         """quick: one pass only. Retries on a hard clip can take 20 s, too long for a stop word."""
+        return self.transcribe_scored(audio_i16, quick)[0]
+
+    def transcribe_scored(self, audio_i16: np.ndarray, quick: bool = False) -> tuple[str, float | None]:
+        """The words and how sure the recogniser is of them (0-1), or None when nothing was recognised."""
         once = {"temperature": 0.0, "condition_on_previous_text": False, "without_timestamps": True} if quick else {}
         segs, _ = self.model.transcribe(audio_i16.astype(np.float32) / 32768.0, language=self.lang,
                                         beam_size=1, vad_filter=True, **once)
-        return " ".join(s.text.strip() for s in segs).strip()
+        segs = list(segs)
+        return " ".join(s.text.strip() for s in segs).strip(), speech_confidence(segs)
+
+
+def speech_confidence(segments) -> float | None:
+    """Whisper's average token probability over the words, lowered by how likely each part was not speech at all."""
+    total = sum(max(1, len(s.text.split())) for s in segments)
+    if not total:
+        return None
+    score = sum(math.exp(min(0.0, s.avg_logprob)) * (1.0 - s.no_speech_prob) * max(1, len(s.text.split()))
+                for s in segments)
+    return round(score / total, 3)
 
 
 def stt_for(cfg: dict, main: "STT", key: str) -> "STT":
@@ -250,6 +267,7 @@ def deepen(pcm, rate: int, semitones: float, hall: float) -> np.ndarray:
 
 class Speaker:
     """Speaks sentences in order on a background thread (Kokoro or Piper, both local)."""
+    synth_ms = 0.0  # time spent making speech, for the stage timings
 
     def __init__(self, cfg: dict):
         t = cfg["tts"]
@@ -282,11 +300,13 @@ class Speaker:
             if generation != self.generation:
                 self.q.task_done()
                 continue
+            t = time.perf_counter()
             try:
                 chunks = list(self.synth(text))
             except Exception as e:  # keep speaking later sentences
                 say(f"(could not speak that sentence: {e})")
                 chunks = []
+            self.synth_ms += (time.perf_counter() - t) * 1000
             self.audio.put((generation, chunks))
 
     def open_output(self, rate: int, dtype: str):
@@ -365,6 +385,8 @@ class Speaker:
 
 # ---------------------------------------------------------------- Hermes
 class AgentClient:
+    timer = None  # a StageTimer for the current turn, if any: tool time is counted on it
+
     def __init__(self, cfg: dict):
         h = cfg["agent"]
         key = subprocess.run(h["key_command"], capture_output=True, text=True, timeout=30).stdout.strip()
@@ -382,38 +404,91 @@ class AgentClient:
 
     def ask_stream(self, text: str):
         """Yield reply text deltas from a streamed chat completion (reasoning excluded)."""
-        messages = [{"role": "user", "content": text}]
-        system = f"{self.voice_prompt} {clock_line()}".strip()
-        if system:
-            messages.insert(0, {"role": "system", "content": system})
+        # The clock rides with the question, not in the system prompt: Hermes puts the system
+        # prompt first, so a time that changed every minute made the model re-read the whole
+        # day's conversation (30+ s) before each answer.
+        messages = [{"role": "user", "content": f"({clock_line()})\n{text}"}]
+        if self.voice_prompt:
+            messages.insert(0, {"role": "system", "content": self.voice_prompt})
         body = {"model": self.model, "stream": True, "messages": messages,
                 # reasoning delays the first word, so voice uses it only for sums
                 "model_options": {"reasoning_effort": "low" if needs_reasoning(text) else "none"}}
         with self.client.stream("POST", "/chat/completions", json=body,
                                 headers={"X-Hermes-Session-Id": self.session}) as r:
             r.raise_for_status()
-            for line in r.iter_lines():
-                if not line or line.startswith(":") or not line.startswith("data:"):
+            # Leaving early closes the stream, and Hermes then ends the turn.
+            yield from reply_pieces(r.iter_lines(), self.on_tool, self.timer)
+
+
+# A reply this long is an answer, not a "let me check" before a tool.
+ANSWER_CHARS = 120
+
+
+def reply_pieces(lines, on_tool=None, timer=None):
+    """Reply text deltas from Hermes's SSE lines, one answer per question.
+
+    Hermes streams every step of a turn, including text the model writes beside a
+    tool call. A model stuck in a loop writes its whole answer, calls the same tool
+    again and writes the answer again, so the listener heard it many times. Once an
+    answer has gone out, a further tool call ends the reply instead; and a step that
+    only repeats what an earlier step said (a short answer, under that length) is
+    held back and dropped.
+    """
+    said = 0
+    earlier: list[str] = []  # what each finished step said, simplified
+    step, held, holding = "", [], False
+
+    def end_step():
+        nonlocal step, held, holding
+        if step.strip():
+            earlier.append(_plain(step))
+        step, held, holding = "", [], bool(earlier)
+
+    for line in lines:
+        if not line or line.startswith(":") or not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            if timer:
+                timer.tool_ended()
+            return
+        try:
+            evt = json.loads(data)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(evt, dict) and evt.get("tool") and evt.get("status") == "running":
+            if said >= ANSWER_CHARS:
+                return
+            end_step()
+            if timer:
+                timer.tool_started()
+            if on_tool:
+                on_tool(evt["tool"])
+            continue
+        if not isinstance(evt, dict) or evt.get("object", "chat.completion.chunk") != "chat.completion.chunk":
+            continue  # e.g. hermes.tool.progress events
+        choices = evt.get("choices")
+        for ch in choices if isinstance(choices, list) else []:
+            delta = ch.get("delta") if isinstance(ch, dict) else None
+            piece = delta.get("content") if isinstance(delta, dict) else None
+            if not (isinstance(piece, str) and piece):
+                continue
+            if timer:
+                timer.tool_ended()  # the agent is writing again: a running tool has answered
+            step += piece
+            if holding:
+                now = _plain(step)
+                if any(e.startswith(now) for e in earlier):
+                    held.append(piece)  # so far only a repeat: wait and see
                     continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    break
-                try:
-                    evt = json.loads(data)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(evt, dict) and evt.get("tool") and evt.get("status") == "running":
-                    if self.on_tool:
-                        self.on_tool(evt["tool"])
-                    continue
-                if not isinstance(evt, dict) or evt.get("object", "chat.completion.chunk") != "chat.completion.chunk":
-                    continue  # e.g. hermes.tool.progress events
-                choices = evt.get("choices")
-                for ch in choices if isinstance(choices, list) else []:
-                    delta = ch.get("delta") if isinstance(ch, dict) else None
-                    piece = delta.get("content") if isinstance(delta, dict) else None
-                    if isinstance(piece, str) and piece:
-                        yield piece
+                holding, piece = False, "".join(held) + piece  # something new: say it all
+            said += len(piece)
+            yield piece
+
+
+def _plain(text: str) -> str:
+    """Words only, for spotting a repeat that differs in spacing or punctuation."""
+    return re.sub(r"\W+", " ", text).lower().strip()
 
 
 def strip_think(text: str) -> str:
@@ -494,15 +569,21 @@ class Assistant:
         t_end = time.time()
         speech_db = round(float(np.percentile([db(audio[i:i + FRAME]) for i in range(0, len(audio) - FRAME, FRAME)] or [-99], 90)), 1)
         rec_s = round(len(audio) / SR, 2)
+        confidence = None  # the recogniser's, when this turn's own recording was read
         if heard and self.wake_stt is not self.stt:  # read the question again with the accurate model
             wake = self.cfg["wake"]
             again = match_wake(self.stt.transcribe(audio), [wake["phrase"], *wake.get("also", [])])
             text = again or heard[1]
+        elif heard:
+            text = heard[1]
         else:
-            text = heard[1] if heard else self.stt.transcribe(audio)
+            text, confidence = self.stt.transcribe_scored(audio)
         who = self.router.who(audio)
         del audio  # discard the recording
         t_stt = time.time()
+        timer = StageTimer()
+        timer.add("stt_ms", (t_stt - t_end) * 1000)
+        tts_before = self.tts.synth_ms
         if not text:
             say("could not make out any words"); return "unclear"
         say(f"you: {text}   (stt {t_stt - t_end:.2f}s)")
@@ -518,9 +599,10 @@ class Assistant:
             with WaitUpdates(self.tts, first_after, since=t_end, phrases=phrases,
                              gap_s=float(self.talk.get("wait_gap_s", 2.0))) as waiting:
                 self.agent.on_tool = waiting.on_tool
+                self.agent.timer = timer
                 if who is not None:
                     say(f"speaker: {who.name or who.level} ({who.role}, score {who.score:.2f})")
-                for piece in self.router.reply(who, text, self.agent.ask_stream):
+                for piece in timer.timed(self.router.reply(who, text, self.agent.ask_stream, confidence=confidence)):
                     if first is None:
                         first = time.time()
                         reply_after = first - t_end
@@ -535,6 +617,8 @@ class Assistant:
             say(f"Hermes error: {e}"); return "unclear"
         t_done = time.time()
         self.agent.on_tool = None
+        self.agent.timer = None
+        timer.add("tts_ms", self.tts.synth_ms - tts_before)  # speech made so far; the rest is still playing
         if reply_after is not None:
             self.planner.record(wait_kind, reply_after)
         say(f"assistant: {strip_think(reply).strip()}")
@@ -547,7 +631,8 @@ class Assistant:
                     noise_db=round(self.noise_db, 1), speech_db=speech_db, record_s=rec_s,
                     wait_after_wake_s=round(t_end - t_rec - rec_s, 2), stt_s=round(stt_s, 2),
                     first_token_s=round(first_s, 2), full_reply_s=round(full_s, 2),
-                    words_in=len(text.split()), words_out=len(strip_think(reply).split()))
+                    words_in=len(text.split()), words_out=len(strip_think(reply).split()),
+                    stt_confidence=confidence, **timer.fields())
         if who is not None and who.level == "unknown" and rec_s >= 1.5 and self.talk.get("offer_sign_up") \
                 and not self.router.offered and not self.router.session_name:
             self.sign_up()
