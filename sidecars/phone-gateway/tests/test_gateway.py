@@ -177,3 +177,27 @@ def test_follow_up_waits_as_asked():
     e = Endpointer(3.0, strict=True)
     assert not any(e.feed(QUIET) for _ in range(29))
     assert e.feed(QUIET) and e.timed_out
+
+
+def test_a_moment_of_near_silence_does_not_make_room_noise_count_as_speech():
+    """After Assistant speaks, the phone's echo and noise suppression can send near-silence for a moment. Measured from
+    that, steady room noise looked like more speech, so a soft "okay thank you goodbye" never ended (until 20 s)."""
+    room = np.full(1600, 150, dtype=np.int16)  # about -47 dB: a fan, an office
+    soft_voice = np.full(1600, 1000, dtype=np.int16)  # about -30 dB: speaking softly
+    e = Endpointer(30.0, strict=True)  # a follow-up: the mic is open while you decide what to say
+    e.feed(np.full(1600, 8, dtype=np.int16))  # about -72 dB, once
+    assert not any(e.feed(room) for _ in range(15))
+    assert not any(e.feed(soft_voice) for _ in range(15)) and e.started
+    ended = next((i for i in range(30) if e.feed(room)), None)
+    assert ended is not None and ended <= 8, f"ended after {ended} frames of room noise"
+
+
+def test_a_soft_voice_in_a_noisy_room_is_not_cut_off():
+    room = np.full(1600, 150, dtype=np.int16)  # about -47 dB
+    softest = np.full(1600, 330, dtype=np.int16)  # about -40 dB: only 7 dB over the room
+    e = Endpointer(30.0, strict=True)
+    e.feed(np.full(1600, 8, dtype=np.int16))
+    for _ in range(15):
+        e.feed(room)
+    assert not any(e.feed(softest) for _ in range(30)) and e.started  # 3 s of quiet talking goes on
+    assert any(e.feed(room) for _ in range(10))  # and ends once only the room is left

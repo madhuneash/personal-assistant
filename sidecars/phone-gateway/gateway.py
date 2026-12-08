@@ -13,7 +13,8 @@ WebSocket /talk (header `Authorization: Bearer <device token>`):
   phone -> {"type":"text","text","key"?}: typed chat. With the key from {"type":"unlock","password"} it is the
            owner; without, a guest. {"type":"lock","key"} ends that unlock.
            "start" and "text" may carry "speak": false (the phone has Assistant's speech off: no audio is made).
-  assistant  -> {"type":"unlocked","key"} / {"type":"unlock_failed","message"}
+  assistant  -> {"type":"unlocked","key"} / {"type":"unlock_failed","message"}; {"type":"locked"} when a "text" carries
+           a key that no longer works (the reply then comes as to a guest)
   assistant  -> {"type":"endpoint"} (silence heard; stop the mic), {"type":"idle"} (nothing said in time),
            {"type":"transcript","text"}, {"type":"empty"} (no words made out),
            {"type":"bye"} (a goodbye: end the conversation after this reply),
@@ -29,6 +30,7 @@ import os
 import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -47,6 +49,7 @@ from speech_text import SentenceStream  # noqa: E402
 from textlock import TextLock  # noqa: E402
 from voiceid import NOTICE, PASSAGE, Who, add_admin_prints, enrol_guest  # noqa: E402
 from wake_stt import match_wake  # noqa: E402
+from telemetry import StageTimer  # noqa: E402
 from voice_assistant import SR, AgentClient, Speaker, STT, db, load_config, log_metrics, strip_think  # noqa: E402
 
 MAX_RECORD_S = 20.0
@@ -55,6 +58,8 @@ END_SILENCE_S = 0.7
 SPEECH_MARGIN_DB = 9.0
 FOLLOW_MARGIN_DB, FOLLOW_MIN_DB = 18.0, -40.0  # follow-ups: clearer speech to start, as on the laptop
 FOLLOW_MAX_WAIT_S = 60.0
+ROOM_WINDOW_S = 3.0  # the room's level is judged from this much audio before you speak
+ROOM_MIN_S = 0.5  # with less heard before you spoke, ending goes by the quietest moment, as it used to
 MAX_FRAME_BYTES = SR * 2  # one second of audio
 GOODBYE = "Goodbye. Call me when you need me."  # never speak the wake phrase itself
 MAX_TEXT = 2000
@@ -107,19 +112,42 @@ class Endpointer:
 
     `strict` is for conversation follow-ups: speech must be well above the room (and not too quiet) for two
     frames in a row to start, so talk in the background does not open a turn. Once started, soft endings count.
+
+    Two room levels. Starting uses `quietest`, the quietest moment heard, as it always has. Ending uses `room`, a
+    low percentile of the last few seconds before you spoke: the phone's noise suppression can send near-silence
+    for a moment (just after Assistant speaks), and measured from that, steady room noise counted as more speech, so a
+    soft "goodbye" never ended until the 20 s cap.
     """
 
     def __init__(self, start_timeout_s: float = START_TIMEOUT_S, strict: bool = False, sensitivity: str = "normal"):
-        self.floor, self.total_s, self.silent_s, self.started = -45.0, 0.0, 0.0, False
+        self.quietest, self.floor, self.total_s, self.silent_s, self.started = -45.0, -45.0, 0.0, 0.0, False
         self.start_timeout_s, self.strict, self.lead = start_timeout_s, strict, 0
         self.record_s, self.peak = 0.0, -90.0
         self.sense = SENSITIVITY.get(sensitivity, SENSITIVITY["normal"])
+        self.room: deque[tuple[float, float]] = deque()  # (seconds, level) heard before you spoke
+        self.room_s = 0.0
+
+    def _hear_room(self, secs: float, level: float) -> None:
+        if level <= -90.0:  # digital silence while the mic starts
+            return
+        self.quietest = max(min(self.quietest, level), -65.0)
+        self.room.append((secs, level))
+        self.room_s += secs
+        while len(self.room) > 1 and self.room_s - self.room[0][0] >= ROOM_WINDOW_S:
+            self.room_s -= self.room.popleft()[0]
+        self.floor = max(float(np.percentile([lvl for _, lvl in self.room], 20)), -65.0)
 
     def observe(self, frame: np.ndarray) -> None:
-        """Audio that only tells us the room level (the wake phrase): never starts or ends a turn."""
+        """Audio that only tells us the room level (the wake phrase): never starts or ends a turn. It is mostly
+        speech, so it is not counted as the room for ending."""
         level = db(frame)
         if level > -90.0:
-            self.floor = max(min(self.floor, level), -65.0)
+            self.quietest = max(min(self.quietest, level), -65.0)
+
+    @property
+    def room_level(self) -> float:
+        """The room, for ending: measured before you spoke when there was time to (follow-ups always have it)."""
+        return self.floor if self.room_s >= ROOM_MIN_S else self.quietest
 
     @property
     def timed_out(self) -> bool:
@@ -129,19 +157,22 @@ class Endpointer:
     def feed(self, frame: np.ndarray) -> bool:
         secs, level = len(frame) / SR, db(frame)
         self.total_s += secs
-        if level > -90.0:  # ignore digital silence while the mic starts
-            self.floor = max(min(self.floor, level), -65.0)
+        if not self.started:
+            self._hear_room(secs, level)
         margin = self.sense["margin"]
         if self.started:
             self.record_s += secs
             self.peak = max(self.peak, level)
+            # above the room (or halfway from the room to your voice, for a soft voice in a noisy room); and
             # quieter than your own voice by a lot is someone else, further away
-            speaking = level > max(self.floor + margin, self.peak - self.sense["drop"])
+            room = self.room_level
+            above_room = min(room + margin, (room + self.peak) / 2)
+            speaking = level > max(above_room, self.peak - self.sense["drop"])
             self.silent_s = 0.0 if speaking else self.silent_s + secs
             return self.silent_s >= END_SILENCE_S or self.record_s >= MAX_RECORD_S
-        start_at = max(self.floor + margin, self.sense["min_db"])
+        start_at = max(self.quietest + margin, self.sense["min_db"])
         if self.strict:
-            start_at = max(self.floor + margin + FOLLOW_MARGIN_DB - SPEECH_MARGIN_DB, self.sense["follow_min_db"])
+            start_at = max(self.quietest + margin + FOLLOW_MARGIN_DB - SPEECH_MARGIN_DB, self.sense["follow_min_db"])
         if level > start_at:
             self.peak = max(self.peak, level)
         self.lead = self.lead + 1 if level > start_at else 0
@@ -168,6 +199,11 @@ class Engine:
         with self.stt_lock:
             return self.stt.transcribe(audio)
 
+    def transcribe_scored(self, audio: np.ndarray):
+        """The words and the recogniser's confidence (0-1, or None)."""
+        with self.stt_lock:
+            return self.stt.transcribe_scored(audio)
+
     def who(self, audio: np.ndarray):
         return self.router.who(speech_only(audio))
 
@@ -176,10 +212,13 @@ class Engine:
         self.router.end_conversation()
         self.router.keep_history = True
 
-    def reply(self, text: str, device_id: str, who=None):
+    takes_context = True  # reply() accepts the recogniser's confidence and a stage timer
+
+    def reply(self, text: str, device_id: str, who=None, confidence: float | None = None, timer=None):
         client = copy.copy(self.agent)  # shares the HTTP client; own session per device and day
         client.session = f"assistant-phone-{device_id}-{time.strftime('%Y%m%d')}"
-        return self.router.reply(who, text, client.ask_stream)
+        client.timer = timer
+        return self.router.reply(who, text, client.ask_stream, confidence=confidence)
 
     def synth(self, sentence: str):
         with self.tts_lock:
@@ -206,6 +245,12 @@ def without_wake(engine, text: str) -> str:
     return text if rest is None else rest
 
 
+def transcribe_scored(engine, audio):
+    """The words and the recogniser's confidence; None for an engine that cannot say."""
+    scored = getattr(engine, "transcribe_scored", None)
+    return scored(audio) if scored else (engine.transcribe(audio), None)
+
+
 def run_turn(engine, audio: np.ndarray, device_id: str, cancel: threading.Event, emit,
              wake: bool = False, typed: str | None = None, who=None, gate_db: float | None = None,
              speak_out: bool = True) -> None:
@@ -213,10 +258,12 @@ def run_turn(engine, audio: np.ndarray, device_id: str, cancel: threading.Event,
 
     `typed`: a typed message instead of audio; the reply is text only and `who` says who typed it."""
     t0 = time.time()
+    timer, confidence = StageTimer(), None
     if typed is None:
         heard = audio  # the voice check gets the recording as it was
         audio = quiet_background(audio, gate_db)
-        text = engine.transcribe(audio) if len(audio) else ""
+        with timer.stage("stt_ms"):
+            text, confidence = transcribe_scored(engine, audio) if len(audio) else ("", None)
         if wake and text:
             text = without_wake(engine, text)
     else:
@@ -236,11 +283,14 @@ def run_turn(engine, audio: np.ndarray, device_id: str, cancel: threading.Event,
         if not speak_out:
             return  # speech is off on the phone: text only
         for sentence in chunks:
+            t = time.perf_counter()
             for pcm, rate in engine.synth(sentence):
+                timer.add("tts_ms", (time.perf_counter() - t) * 1000)
                 if cancel.is_set():
                     return
                 first_audio = first_audio or time.time()
                 emit({"type": "audio", "rate": rate}, pcm)
+                t = time.perf_counter()
 
     if typed is None and is_goodbye(text):
         emit({"type": "bye"})
@@ -254,9 +304,10 @@ def run_turn(engine, audio: np.ndarray, device_id: str, cancel: threading.Event,
         who = engine.who(heard)  # only a sure match with the enrolled admin reaches Hermes
     elif who is None:
         who = UNVERIFIED
-    stream = engine.reply(text, device_id, who)
+    context = {"confidence": confidence, "timer": timer} if getattr(engine, "takes_context", False) else {}
+    stream = engine.reply(text, device_id, who, **context)
     try:
-        for piece in stream:
+        for piece in timer.timed(stream):
             if cancel.is_set():
                 return
             reply += piece
@@ -275,7 +326,8 @@ def run_turn(engine, audio: np.ndarray, device_id: str, cancel: threading.Event,
                        total_s=round(time.time() - t0, 2), who_role=getattr(who, "role", None),
                        who_level=getattr(who, "level", None), who_score=round(getattr(who, "score", 0.0), 2),
                        who_same=getattr(who, "same", None), typed=typed is not None,
-                       speech_s=None if typed is not None else round(len(speech_only(heard)) / SR, 1))
+                       speech_s=None if typed is not None else round(len(speech_only(heard)) / SR, 1),
+                       stt_confidence=confidence, **timer.fields())
         emit({"type": "done"})
 
 
@@ -498,7 +550,10 @@ def create_app(engine, store: DeviceStore, textlock: TextLock | None = None) -> 
                     cancel = threading.Event()
                     frames = None
                     key = request.get("key")
-                    who = OWNER_TYPED if textlock.check(device_id, key if isinstance(key, str) else None) else UNVERIFIED
+                    owner = textlock.check(device_id, key if isinstance(key, str) else None)
+                    if key and not owner:  # the unlock ended (12 hours, a restart, locked): the phone shows the lock again
+                        await ws.send_json({"type": "locked"})
+                    who = OWNER_TYPED if owner else UNVERIFIED
                     loop.run_in_executor(None, work, np.zeros(0, dtype=np.int16), cancel, False, typed, who, None,
                                          request.get("speak") is not False)
                 elif kind == "unlock":

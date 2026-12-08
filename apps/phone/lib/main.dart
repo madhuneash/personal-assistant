@@ -184,7 +184,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
   Chunker chunks = Chunker();
   Phase phase = Phase.idle;
   String error = '';
-  final history = ChatHistory(); // this session only, never saved
+  final history = ChatHistory(); // in memory until the app is closed, never saved
   final voice = VoiceMeter(); // moves the Assistant picture while he speaks
   ChatMessage? answer; // Assistant's reply bubble while it streams in
   int? audioRate;
@@ -194,12 +194,16 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
   String sensitivity = 'normal';
   bool speech = true; // Assistant speaks every reply unless this is switched off
   bool teachMe = false; // the owner has not taught Assistant their voice on a phone yet
-  String? unlockKey; // the owner's password was given in this app session; memory only
+  String? unlockKey; // the owner's password was given since the app was opened; memory only
   Completer<String?>? unlockReply;
   final textBox = TextEditingController();
   // conversation: open after the wake phrase (or a tap in hands-free mode) until goodbye, silence or the cap
   bool talking = false, byeSaid = false;
   DateTime lastHeard = DateTime.now(), endsAt = DateTime.now();
+  // paused: mic off and Assistant quiet; a reply on its way still arrives and waits. Carries on from where it was.
+  bool paused = false;
+  Phase pausedIn = Phase.idle;
+  Duration pausedLeft = Duration.zero; // of the conversation's 10 minutes
   // the screen stays on during a conversation and for a minute after, so you can read the reply
   static const _screen = MethodChannel('assistant/screen');
   bool screenKept = false;
@@ -247,18 +251,72 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  /// The mic never stays on when the app leaves the screen: no wake word, no conversation.
+  /// The mic never stays on when the app leaves the screen: no wake word, no listening. The session stays:
+  /// the chat and the unlock last until the app is closed, and a conversation is paused, not ended.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      if (!onScreen) return;
       onScreen = false;
-      _lock(); // the password is asked again next session
-      _stopAll();
-      setState(history.clear); // leaving the app ends the session and its chat
+      if (_canPause) {
+        _pause();
+      } else if (!paused) {
+        _stopAll();
+      }
     } else if (state == AppLifecycleState.resumed && !onScreen) {
       onScreen = true;
-      _startWaiting();
+      _startWaiting(); // not while paused: the play button carries on
     }
+  }
+
+  bool get _canPause =>
+      !paused && (phase == Phase.listening || phase == Phase.thinking || phase == Phase.speaking);
+
+  /// Pause the conversation: the mic goes off and Assistant stops speaking mid-sentence. A question already asked
+  /// is still answered; the reply waits until you carry on.
+  Future<void> _pause() async {
+    if (!_canPause) return;
+    pausedIn = phase;
+    pausedLeft = endsAt.difference(DateTime.now());
+    setState(() => paused = true);
+    if (phase == Phase.listening) {
+      // nothing asked yet: the PC stops waiting for speech, and listening starts again on carrying on
+      replyDone = true;
+      if (socket?.readyState == WebSocket.open) socket!.add(jsonEncode({'type': 'stop'}));
+    }
+    voice.stop();
+    _keepScreen(false);
+    try {
+      if (playing) await player.pause();
+    } catch (_) {}
+    try {
+      await _stopMic();
+    } catch (_) {}
+  }
+
+  /// Carry on from where the conversation was paused.
+  Future<void> _resume() async {
+    if (!paused) return;
+    setState(() {
+      paused = false;
+      error = '';
+    });
+    lastHeard = DateTime.now();
+    endsAt = lastHeard.add(pausedLeft < const Duration(minutes: 1) ? const Duration(minutes: 1) : pausedLeft);
+    if (pausedIn == Phase.listening) return _listen(follow: talking);
+    if (playing) {
+      _set(Phase.speaking);
+      try {
+        await player.resume();
+      } catch (_) {
+        playing = false;
+        _playNext();
+      }
+      return;
+    }
+    if (queue.isNotEmpty) return _playNext();
+    if (replyDone) return _afterReply(); // the reply came while paused: on to your next question
+    _set(Phase.thinking); // still on its way
   }
 
   /// Earlier versions saved the chat to a file; remove it if it is still there.
@@ -344,7 +402,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
 
   /// If the mic should be on but no sound has arrived for a while, start it again.
   void _checkMic() {
-    if (!mounted || !onScreen || (phase != Phase.listening && phase != Phase.waiting)) return;
+    if (!mounted || !onScreen || paused || (phase != Phase.listening && phase != Phase.waiting)) return;
     if (DateTime.now().difference(lastMicData) < const Duration(seconds: 2)) return;
     lastMicData = DateTime.now(); // one restart at a time
     debugPrint('assistant: no sound for 2 s, restarting the mic');
@@ -394,7 +452,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
 
   /// Hands-free: listen on the phone for "hello Assistant" while the app is on screen.
   Future<void> _startWaiting() async {
-    if (!handsFree || !onScreen || !mounted || talking || away) return;
+    if (!handsFree || !onScreen || !mounted || talking || away || paused) return;
     if (phase != Phase.idle && phase != Phase.waiting) return;
     if (!wake.ready) {
       _set(Phase.preparing);
@@ -472,6 +530,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
   /// Interrupt everything; hands-free goes back to waiting for the wake word. Everything visible stops at once;
   /// only then is the mic switched off, so a slow mic can never make the stop button seem dead.
   Future<void> _stopAll() async {
+    paused = false;
     queue.clear();
     playing = false;
     replyDone = true;
@@ -508,6 +567,14 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
   void _lost(WebSocket ws) {
     if (socket != ws) return;
     socket = null;
+    if (paused) {
+      // the next turn connects again; only an answer still on its way is lost
+      if (!replyDone && mounted) {
+        replyDone = true;
+        setState(() => error = 'The connection dropped while paused, so that answer was lost. Ask again.');
+      }
+      return;
+    }
     if (phase != Phase.idle && phase != Phase.waiting && !playing) {
       _stopAll().then((_) {
         _set(Phase.idle, problem: 'Connection lost. If this repeats, unpair and pair again.');
@@ -612,7 +679,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
       final problem = await reply.future.timeout(const Duration(seconds: 20));
       if (!mounted) return false;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(problem ?? 'Unlocked until you leave the app.'), duration: const Duration(seconds: 2)));
+          content: Text(problem ?? 'Unlocked until you close the app.'), duration: const Duration(seconds: 2)));
       setState(() {});
       return problem == null;
     } catch (_) {
@@ -713,6 +780,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
 
   /// After a reply has been spoken: listen for a follow-up, or end the conversation.
   Future<void> _afterReply() async {
+    if (paused) return; // carrying on does this
     if (!talking) {
       _set(Phase.idle);
       _startWaiting();
@@ -741,7 +809,20 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
       unlockReply?.complete(m['type'] == 'unlocked' ? null : m['message'] as String);
       return;
     }
+    if (m['type'] == 'locked') {
+      // the PC's unlock ended (after 12 hours, or the PC restarted): this reply comes as to a guest
+      setState(() {
+        unlockKey = null;
+        error = 'Your unlock ended, so Assistant answered as a guest. Tap the lock to unlock again.';
+      });
+      return;
+    }
     if (replyDone && m['type'] != 'stopped') return; // late messages from a stopped turn
+    if (paused && (m['type'] == 'idle' || m['type'] == 'empty')) {
+      replyDone = true; // nothing was asked: listen again on carrying on
+      pausedIn = Phase.listening;
+      return;
+    }
     switch (m['type']) {
       case 'endpoint': // you have finished: the mic stays on, but nothing more is sent
         _set(Phase.thinking);
@@ -798,7 +879,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _playNext() async {
-    if (playing) return;
+    if (playing || paused) return; // paused: the reply's audio waits in the queue
     if (queue.isEmpty) {
       if (replyDone && phase == Phase.speaking) _afterReply();
       return;
@@ -814,7 +895,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final listening = phase == Phase.listening;
+    final listening = phase == Phase.listening && !paused;
     final waiting = phase == Phase.waiting;
     final busy = phase != Phase.idle && phase != Phase.waiting;
     final quiet = history.messages.isEmpty && !busy; // nothing yet: a bigger Assistant in the middle
@@ -882,7 +963,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
                 )),
             if (quiet) ...[
               const SizedBox(height: 6),
-              const Text('This chat clears when you leave the app.',
+              const Text('This chat is never saved; it clears when you close the app.',
                   style: TextStyle(color: AppColors.meta, fontSize: 12.5)),
               const Spacer(),
             ] else
@@ -934,9 +1015,12 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
-              // one button: the mic to start; while anything is going on, stop, which ends it all at once
-              child: Center(
-                child: SizedBox.square(
+              // the mic to start; while anything is going on, stop, which ends it all at once. Beside it during a
+              // conversation, pause and carry on later; an empty space on the other side keeps the mic centred.
+              child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                const SizedBox.square(dimension: 52),
+                const SizedBox(width: 22),
+                SizedBox.square(
                   dimension: 68,
                   child: FilledButton(
                     style: FilledButton.styleFrom(
@@ -949,7 +1033,25 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
                     child: Icon(busy ? Icons.stop_rounded : Icons.mic, size: 30, semanticLabel: busy ? 'Stop' : 'Talk'),
                   ),
                 ),
-              ),
+                const SizedBox(width: 22),
+                SizedBox.square(
+                  dimension: 52,
+                  child: paused || _canPause
+                      ? OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            shape: const CircleBorder(),
+                            padding: EdgeInsets.zero,
+                            side: const BorderSide(color: AppColors.gold, width: 1.5),
+                            foregroundColor: AppColors.gold,
+                            backgroundColor: paused ? AppColors.gold.withValues(alpha: 0.18) : null,
+                          ),
+                          onPressed: paused ? _resume : _pause,
+                          child: Icon(paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+                              size: 28, semanticLabel: paused ? 'Carry on' : 'Pause'),
+                        )
+                      : null,
+                ),
+              ]),
             ),
           ]),
         ),
@@ -957,7 +1059,9 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
     );
   }
 
-  String _hint() => switch (phase) {
+  String _hint() => paused
+      ? (replyDone || pausedIn == Phase.listening ? 'Paused · tap ▶ to carry on' : 'Paused · Assistant is still answering; tap ▶ to hear it')
+      : switch (phase) {
         Phase.idle => handsFree ? 'Tap the mic to talk' : 'Hands-free is off · tap the mic to talk',
         Phase.preparing => 'Getting ready…',
         Phase.waiting => 'Say "Hello Assistant"',
