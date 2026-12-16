@@ -1,0 +1,19 @@
+[project]
+name = "assistant-stocks"
+version = "0.1.0"
+description = "Hourly watchlist check: prices, candlestick signals with their track record, verified news, the assistant inbox"
+requires-python = ">=3.12"
+dependencies = [
+    "yfinance>=0.2.60",
+    "pandas>=2.2",
+    "numpy>=1.26",
+    "httpx>=0.27",
+    "pyyaml>=6.0",
+    "ta-lib>=0.6.4",  # 61 candlestick patterns; prebuilt wheels, no C build
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+package = false

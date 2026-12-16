@@ -10,8 +10,10 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 
+import 'alerts_background.dart';
 import 'chat/chat_view.dart';
 import 'chat/history.dart';
+import 'inbox_screen.dart';
 import 'mic.dart';
 import 'protocol.dart';
 import 'voice_meter.dart';
@@ -201,6 +203,11 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
   bool talking = false, byeSaid = false;
   DateTime lastHeard = DateTime.now(), endsAt = DateTime.now();
   // the screen stays on during a conversation and for a minute after, so you can read the reply
+  // stock alerts from the PC's hourly watchlist check: fetched on open, on return and every 10 minutes
+  List<Map<String, dynamic>> inboxItems = [];
+  int unread = 0;
+  Timer? inboxTimer;
+  bool inboxOpen = false;
   static const _screen = MethodChannel('assistant/screen');
   bool screenKept = false;
   Timer? screenRelease;
@@ -218,6 +225,12 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
     micWatch = Timer.periodic(const Duration(seconds: 1), (_) => _checkMic());
     _forgetOldChat();
     _checkTeach();
+    _checkInbox();
+    openInboxRequests.addListener(_openInbox); // a tapped notification opens the inbox (also one that opened the app)
+    startAlerts();
+    inboxTimer = Timer.periodic(const Duration(minutes: 10), (_) {
+      if (onScreen) _checkInbox();
+    });
     _storage.read(key: 'speech').then((v) {
       if (v == 'off') setState(() => speech = false);
     });
@@ -234,6 +247,8 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    inboxTimer?.cancel();
+    openInboxRequests.removeListener(_openInbox);
     micWatch.cancel();
     screenRelease?.cancel();
     hits?.cancel();
@@ -258,6 +273,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
     } else if (state == AppLifecycleState.resumed && !onScreen) {
       onScreen = true;
       _startWaiting();
+      _checkInbox();
     }
   }
 
@@ -678,6 +694,40 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
     _startWaiting();
   }
 
+  Future<void> _checkInbox() async {
+    try {
+      final items = await InboxApi.fetch(widget.gateway, widget.token);
+      final seen = await _storage.read(key: 'inbox_seen');
+      if (mounted) {
+        setState(() {
+          inboxItems = items;
+          unread = unreadCount(items, seen);
+        });
+      }
+    } catch (_) {
+      // the PC is away: keep what we had; the badge catches up next time
+    }
+  }
+
+  Future<void> _openInbox() async {
+    if (inboxOpen) return;
+    inboxOpen = true;
+    await _checkInbox(); // a notification may be newer than the last check
+    if (inboxItems.isNotEmpty) {
+      await _storage.write(key: 'inbox_seen', value: inboxItems.first['id'] as String);
+      await checkAndNotify(items: inboxItems, show: false); // seen here: no pop-up for these later
+    }
+    if (!mounted) {
+      inboxOpen = false;
+      return;
+    }
+    setState(() => unread = 0);
+    await Navigator.push(context, MaterialPageRoute(
+        builder: (_) => InboxScreen(gateway: widget.gateway, token: widget.token, items: inboxItems)));
+    inboxOpen = false;
+    _checkInbox();
+  }
+
   /// Assistant knows the owner's voice from the PC microphone; through the phone it sounds different, so offer
   /// (until done or dismissed) to teach it the phone's version once.
   Future<void> _checkTeach() async {
@@ -834,6 +884,17 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
             icon: Icon(speech ? Icons.volume_up_rounded : Icons.volume_off_rounded,
                 color: speech ? AppColors.gold : AppColors.meta),
             onPressed: () => _setSpeech(!speech),
+          ),
+          IconButton(
+            tooltip: unread == 0 ? 'Stock alerts' : '$unread new stock alert${unread == 1 ? '' : 's'}',
+            icon: Badge(
+              isLabelVisible: unread > 0,
+              label: Text('$unread'),
+              backgroundColor: AppColors.gold,
+              textColor: AppColors.background,
+              child: const Icon(Icons.show_chart_rounded),
+            ),
+            onPressed: _openInbox,
           ),
           IconButton(
             tooltip: unlockKey == null ? 'Unlock typed chat with your password' : 'Unlocked · tap to lock',

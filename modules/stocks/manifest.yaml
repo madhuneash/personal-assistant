@@ -1,0 +1,18 @@
+name: assistant-stocks
+version: 0.1.0
+purpose: Hourly watchlist check - prices, candlestick signals with their track record, verified news, phone app inbox
+dependencies: [Hermes cron, Hermes API (agent review), SearXNG (news search), phone gateway (/inbox), phone app 1.2]
+permissions: [paired phone reads the inbox]
+data:
+  files: "~/.assistant/stocks/ in Ubuntu: watchlist.yaml, state.json, inbox.jsonl (last 300 alerts), memory.db (event memory)"
+  privacy: personal (watchlist), never committed; not encrypted
+network:
+  - Yahoo Finance (yfinance): prices, insider deals, analyst rating changes, big holders, results dates, short interest, options for the watchlist tickers
+  - the companies' own press-release feeds
+  - SEC EDGAR, only when sec_contact is set
+  - news searches go through the local SearXNG only
+tools: []
+cron: ["assistant-stocks: every 1h, no-agent script ~/.hermes/scripts/assistant_stocks.sh, deliver local"]
+accounts_or_keys: []
+risk: low (reads public data, writes one local file; no trading, no account)
+kill_switch: "hermes cron pause assistant-stocks (resume: hermes cron resume assistant-stocks)"

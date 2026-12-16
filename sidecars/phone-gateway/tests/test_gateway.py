@@ -177,3 +177,24 @@ def test_follow_up_waits_as_asked():
     e = Endpointer(3.0, strict=True)
     assert not any(e.feed(QUIET) for _ in range(29))
     assert e.feed(QUIET) and e.timed_out
+
+
+def test_inbox_needs_pairing_and_lists_newest_first(tmp_path):
+    import json
+    path = tmp_path / "inbox.jsonl"
+    path.write_text("\n".join([json.dumps({"id": "1", "ticker": "NVDA"}), "not json",
+                               json.dumps({"id": "2", "ticker": "SMCI"}), json.dumps({"no": "id"})]) + "\n")
+    store = DeviceStore(tmp_path)
+    client = TestClient(create_app(FakeEngine(), store, inbox_path=path))
+    assert client.get("/inbox").status_code == 401
+    assert client.get("/inbox", headers={"Authorization": "Bearer nope"}).status_code == 401
+    _, headers = paired(store, client)
+    assert [i["id"] for i in client.get("/inbox", headers=headers).json()["items"]] == ["2", "1"]
+    assert [i["id"] for i in client.get("/inbox?limit=1", headers=headers).json()["items"]] == ["2"]
+
+
+def test_missing_inbox_is_empty(tmp_path):
+    store = DeviceStore(tmp_path)
+    client = TestClient(create_app(FakeEngine(), store, inbox_path=tmp_path / "none.jsonl"))
+    _, headers = paired(store, client)
+    assert client.get("/inbox", headers=headers).json() == {"items": []}

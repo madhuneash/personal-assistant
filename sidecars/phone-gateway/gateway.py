@@ -42,6 +42,7 @@ sys.path[:0] = [str(HERE), str(LAPTOP)]  # start.cmd runs Python with -I
 
 from conversation import is_goodbye  # noqa: E402
 from devices import DeviceStore  # noqa: E402
+from inbox import default_path as inbox_file, read_inbox  # noqa: E402
 from guest import Router  # noqa: E402
 from speech_text import SentenceStream  # noqa: E402
 from textlock import TextLock  # noqa: E402
@@ -279,10 +280,12 @@ def run_turn(engine, audio: np.ndarray, device_id: str, cancel: threading.Event,
         emit({"type": "done"})
 
 
-def create_app(engine, store: DeviceStore, textlock: TextLock | None = None) -> FastAPI:
+def create_app(engine, store: DeviceStore, textlock: TextLock | None = None,
+               inbox_path: Path | None = None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     busy = threading.Semaphore(2)  # turns at once, across all devices
     textlock = textlock or TextLock()
+    inbox_path = inbox_path or inbox_file()
 
     def owner_only(authorization: str, key: str | None):
         """Voice storage needs the paired phone and the owner's password from this app session."""
@@ -351,6 +354,14 @@ def create_app(engine, store: DeviceStore, textlock: TextLock | None = None) -> 
             raise HTTPException(status_code=404, detail="no such guest")
         router.store.delete(name)
         return {"ok": True}
+
+    @app.get("/inbox")
+    def inbox(limit: int = 50, authorization: str = Header("")):
+        """Stock alerts from the assistant-stocks job, newest first (paired phone only)."""
+        token = authorization[7:] if authorization.startswith("Bearer ") else ""
+        if not (token and store.check(token)):
+            raise HTTPException(status_code=401, detail="not paired")
+        return {"items": read_inbox(inbox_path, limit)}
 
     @app.get("/healthz")
     def healthz():
