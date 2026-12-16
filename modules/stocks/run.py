@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 import yaml
 
 import drivers
+import learn
 import memory
 import news as news_mod
 import ta
@@ -149,6 +150,9 @@ def remember_and_assess(db, stock, confirmed, reviewed, assessor, tech, log, ext
                                       material=True, origin="data", sources=[s["url"] for s in c["sources"]])
     if not confirmed:
         return
+    corr = learn.corrections(db)
+    lessons = learn.active_lessons(db, tk, stock.get("sector"))
+    extra = {**extra, "lessons": learn.lesson_text(lessons), "record": learn.record_text(corr)}
     asks = []
     for c in confirmed:
         hist = memory.history(db, tk, stock.get("sector"), c["category"])
@@ -165,10 +169,15 @@ def remember_and_assess(db, stock, confirmed, reviewed, assessor, tech, log, ext
         except Exception as e:  # the history still goes out
             log.append(f"{tk}: estimate skipped ({type(e).__name__})")
     for c in confirmed:
-        est = drivers.widen(estimates.get(c["id"]), extra.get("expected_move"))
+        raw = drivers.widen(estimates.get(c["id"]), extra.get("expected_move"))
+        est = learn.apply(raw, 5, corr)  # what the scored past says about ranges, chance and lean
         c["estimate"] = est
         if est:
             memory.set_estimate(db, ids[c["id"]], est)
+            if extra.get("price"):
+                learn.record(db, ticker=tk, source="alert", horizon=5, start_price=extra["price"], est=est,
+                             features={"category": c["category"], "summary": c["summary"][:200]},
+                             lessons=[x["id"] for x in lessons], raw=raw)
 
 
 def run_once(cfg: dict, state: dict, *, prices_for, news_for, reviewer, now: datetime | None = None,
@@ -207,6 +216,8 @@ def run_once(cfg: dict, state: dict, *, prices_for, news_for, reviewer, now: dat
         if drivers_for is not None and stock.get("news", True):
             try:
                 extra = drivers_for(stock, analysis) or {}
+                if analysis:
+                    extra = {**extra, "price": analysis["price"]}
             except Exception as e:
                 log.append(f"{tk}: drivers failed ({type(e).__name__})")
         for ev in extra.get("events", []):  # insider deals and analyst calls: official data, no review needed

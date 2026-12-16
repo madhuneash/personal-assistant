@@ -50,6 +50,40 @@ Install once:
 2. In `~/.hermes/config.yaml`, add `assistant-stocks` under `plugins: enabled`, and `stocks` under `platform_toolsets: api_server`.
 3. Restart the Hermes gateway so it loads the tool.
 
+## Self-teaching (`learn.py`)
+
+The agent checks its own forecasts and learns from them. The model itself is never retrained: what it learns is stored next to the event memory, where you can see it.
+
+1. **Record.** Every forecast is stored with the evidence it was based on, a due date, and a plain baseline (the stock's usual move over that time). This covers alert estimates (1 week) and nightly practice forecasts for every monitored stock (3 days, 1 week and 1 month).
+2. **Score.** When a forecast is due, it is compared with the real price:
+   - Was the direction right?
+   - Did the price stay inside the 80% range?
+   - How big was the error?
+   - Did it beat the plain baseline?
+3. **Correct.** Once 15 forecasts of a horizon are scored, every new forecast is adjusted automatically:
+   - ranges are widened or narrowed so 80% of moves land inside
+   - the stated chance is pulled to what was actually achieved
+   - a steady lean (always too hopeful or too gloomy) is removed
+
+   The more forecasts scored, the more weight the corrections get.
+4. **Reflect.** Every Sunday the agent studies its worst misses, with the evidence it had and the news since, and writes up to 3 short lessons. The lessons go into its prompts for alerts, practice and your questions.
+5. **Keep or retire.** Each forecast records which lessons it used. A lesson whose forecasts do worse than the others over 20 or more uses is retired. At most 12 lessons are active.
+
+| Job | When (UK time) | What |
+|---|---|---|
+| `assistant-stocks-learn` | weekdays 22:40, after the US close | score what fell due, refresh corrections, retire weak lessons, practise on every stock |
+| `assistant-stocks-reflect` | Sundays 23:15 | study the worst misses, write lessons |
+
+To see how it is doing:
+
+```bash
+cd ~/.assistant/stocks/app && .venv/bin/python learn.py report
+```
+
+To practise on a random sample instead of every stock: `learn.py daily 5`. To pause the learning: `hermes cron pause assistant-stocks-learn`.
+
+Expect it to take time. The first week-long forecasts are scored after 5 trading days, and corrections start after about three weeks. A month of practice gives roughly 600 scored forecasts. Compare the record with the plain baseline: if the agent cannot beat a stock's usual move, the record will show it.
+
 ## Event memory (`memory.py`)
 
 Every story the agent reviews, confirmed or not, goes into `~/.assistant/stocks/memory.db` (SQLite with full-text search). Each one is stored with its event type: earnings, guidance, deal, legal, leadership scandal, cyber attack, theft and so on. Five trading days later, the run measures how far the stock really moved against its benchmark (`benchmark` in the watchlist; default: SPY, ^FTSE or ^FCHI).

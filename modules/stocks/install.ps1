@@ -6,7 +6,7 @@ $distro = 'Ubuntu-24.04'
 $user = (wsl.exe -d $distro -e whoami).Trim()
 $dest = "\\wsl.localhost\$distro\home\$user\.assistant\stocks\app"
 New-Item -ItemType Directory -Force $dest | Out-Null
-$files = 'ta.py', 'news.py', 'review.py', 'run.py', 'memory.py', 'drivers.py', 'outlook.py', 'test_outlook.py', 'test_memory.py', 'test_drivers.py', 'pyproject.toml', 'watchlist.example.yaml', 'install.sh',
+$files = 'ta.py', 'news.py', 'review.py', 'run.py', 'memory.py', 'drivers.py', 'outlook.py', 'test_outlook.py', 'learn.py', 'test_learn.py', 'test_memory.py', 'test_drivers.py', 'pyproject.toml', 'watchlist.example.yaml', 'install.sh',
          'test_ta.py', 'test_news.py', 'test_run.py'
 foreach ($f in $files) {
     # Linux line endings, so bash and Python read them cleanly

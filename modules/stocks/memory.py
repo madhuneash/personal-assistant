@@ -64,6 +64,8 @@ def connect(path: Path) -> sqlite3.Connection:
     for c in ("est_move", "est_low", "est_high"):  # databases made before estimates were kept
         if c not in cols:
             db.execute(f"ALTER TABLE events ADD COLUMN {c} REAL")
+    import learn  # forecasts and lessons live in the same file
+    learn.setup(db)
     return db
 
 

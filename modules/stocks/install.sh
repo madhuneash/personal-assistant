@@ -4,6 +4,7 @@
 #   2. ~/.assistant/stocks/watchlist.yaml from the example, only if there is none yet
 #   3. the Hermes cron wrapper ~/.hermes/scripts/assistant_stocks.sh
 #   4. the hourly Hermes cron job "assistant-stocks" (no agent turn of its own: run.py calls Hermes for the review)
+#   5. self-teaching: "assistant-stocks-learn" weekdays 22:40 and "assistant-stocks-reflect" Sundays 23:15 (UK time)
 set -euo pipefail
 APP="$HOME/.assistant/stocks/app"
 H="$HOME/.local/bin/hermes"
@@ -20,10 +21,37 @@ cd "$APP" && exec "$APP/.venv/bin/python" run.py
 EOF
 chmod 700 "$HOME/.hermes/scripts/assistant_stocks.sh"
 
-if "$H" cron list 2>/dev/null | grep -q "assistant-stocks"; then
+if "$H" cron list 2>/dev/null | grep -qE "Name: +assistant-stocks$"; then
   echo "cron job assistant-stocks already there"
 else
   "$H" cron create "every 1h" --name assistant-stocks --no-agent --script assistant_stocks.sh \
     --deliver local --failure-deliver local --catch-up off --no-wrap-response
 fi
-echo "Installed. Watchlist: ~/.assistant/stocks/watchlist.yaml. Undo: hermes cron remove assistant-stocks"
+cat > "$HOME/.hermes/scripts/assistant_stocks_learn.sh" <<EOF2
+#!/usr/bin/env bash
+# assistant-stocks self-teaching (written by modules/stocks/install.sh): learn.py daily | reflect
+cd "$APP" && exec "$APP/.venv/bin/python" learn.py "\$@"
+EOF2
+cat > "$HOME/.hermes/scripts/assistant_stocks_learn_daily.sh" <<EOF2
+#!/usr/bin/env bash
+exec "$HOME/.hermes/scripts/assistant_stocks_learn.sh" daily
+EOF2
+cat > "$HOME/.hermes/scripts/assistant_stocks_reflect.sh" <<EOF2
+#!/usr/bin/env bash
+exec "$HOME/.hermes/scripts/assistant_stocks_learn.sh" reflect
+EOF2
+chmod 700 "$HOME/.hermes/scripts/assistant_stocks_learn.sh" "$HOME/.hermes/scripts/assistant_stocks_learn_daily.sh" \
+  "$HOME/.hermes/scripts/assistant_stocks_reflect.sh"
+
+has_job() { "$H" cron list 2>/dev/null | grep -qE "Name: +$1\$"; }
+add_job() {  # name, schedule, script
+  if has_job "$1"; then echo "cron job $1 already there"; else
+    "$H" cron create "$2" --name "$1" --no-agent --script "$3" --timezone Europe/London \
+      --deliver local --failure-deliver local --catch-up off --no-wrap-response
+  fi
+}
+# weekdays after the US close: score what fell due, refresh corrections, practise on every stock
+add_job assistant-stocks-learn "40 22 * * 1-5" assistant_stocks_learn_daily.sh
+# Sunday night: study the worst misses and write lessons
+add_job assistant-stocks-reflect "15 23 * * 0" assistant_stocks_reflect.sh
+echo "Installed. Watchlist: ~/.assistant/stocks/watchlist.yaml. Undo: hermes cron remove assistant-stocks (and assistant-stocks-learn, assistant-stocks-reflect)"

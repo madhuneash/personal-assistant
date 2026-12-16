@@ -48,7 +48,7 @@ def plugin():
     path = Path(__file__).parent / "hermes-plugin" / "__init__.py"
     if not path.exists():  # installed copy: the plugin lives under ~/.hermes/plugins
         path = Path.home() / ".hermes" / "plugins" / "assistant-stocks" / "__init__.py"
-    spec = importlib.util.spec_from_file_location("zeus_stocks_plugin", path)
+    spec = importlib.util.spec_from_file_location("assistant_stocks_plugin", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

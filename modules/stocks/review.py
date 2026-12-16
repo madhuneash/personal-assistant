@@ -172,6 +172,9 @@ Technical picture: {tech}
 Market's expected move (80% range, 5 days): {expected}
 Outside drivers and context: {context}
 How the assistant's past estimates turned out: {scorecard}
+Your scored forecast record: {record}
+Lessons from your past misses (apply where they fit): 
+{lessons}
 
 Measured history is how share prices really moved (5 trading days, against the market) after past events of the \
 same type. Start from it, then adjust for this event's size and context. With little history, keep the range wide.
@@ -219,7 +222,8 @@ def assess_prompt(stock: dict, items: list[dict], tech: str, extra: dict | None 
         blocks.append("\n".join(lines))
     return ASSESS.format(name=stock["name"], ticker=stock["ticker"], sector=stock.get("sector", "unknown"),
                          guard=GUARD, scenarios=SCENARIOS, tech=tech, expected=expected, context=context,
-                         scorecard=score, blocks="\n\n".join(blocks))
+                         scorecard=score, record=(extra or {}).get("record", "none yet"),
+                         lessons=(extra or {}).get("lessons", "none yet"), blocks="\n\n".join(blocks))
 
 
 ACTORS = {"company", "government", "regulator", "major_holder", "insider", "analyst", "partner_competitor",

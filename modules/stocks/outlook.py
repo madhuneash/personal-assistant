@@ -34,7 +34,7 @@ GUIDE = (
     "each naming its number from the evidence, and say what would prove the call wrong. Search the web for the "
     "last few days' news if events look thin. Horizon stats overlap: with few separate_periods (under about 10) treat them as weak. Be honest: short-term calls are close to a coin toss unless the "
     "evidence lines up, so never claim more than about 70% for any direction, and say when the evidence is mixed. "
-    "End with: analysis, not financial advice.")
+    "Use your_forecast_record and lessons_from_past_misses: apply lessons that fit, and where corrections are active widen or narrow your ranges by range_scale, shift by lean_shift_pct and scale your confidence by chance_slope; say briefly how your past record shaped this answer. End with: analysis, not financial advice.")
 
 
 def resolve(query: str, cfg: dict | None) -> dict:
@@ -180,6 +180,12 @@ def build(query: str, cfg: dict | None = None, today: date | None = None) -> dic
                                 for c in {r["category"] for r in recent}},
             "estimate_scorecard": memory.scorecard(db),
         }
+        import learn
+        corr = learn.corrections(db)
+        pack["your_forecast_record"] = {"summary": learn.record_text(corr),
+                                        "corrections": {b: {k: v for k, v in c.items() if k != "stats"}
+                                                        for b, c in corr.items()}}
+        pack["lessons_from_past_misses"] = learn.active_lessons(db, tk, stock.get("sector"))
     pack["how_to_answer"] = GUIDE
     return pack
 
