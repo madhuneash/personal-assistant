@@ -387,6 +387,9 @@ def practice(db, cfg: dict, asker, pack_for, log: list, stocks: list[dict] | Non
         if pack.get("error"):
             log.append(f"{tk}: {pack['error']}")
             continue
+        if pack.get("price", {}).get("last") is None:  # one stock without a price must not stop the rest
+            log.append(f"{tk}: no latest price, skipped")
+            continue
         lessons = active_lessons(db, tk, stock.get("sector"))
         slim = {k: v for k, v in pack.items() if k != "how_to_answer"}
         prompt = PRACTICE.format(name=stock.get("name", tk), ticker=tk, guard=GUARD, lessons=lesson_text(lessons),

@@ -27,6 +27,9 @@ def series(values, start="2026-01-05"):
     return pd.Series(values, index=pd.bdate_range(start, periods=len(values)))
 
 
+NOSLEEP = lambda s: None  # noqa: E731
+
+
 def test_reaction_measures_from_the_close_before_the_event():
     closes = series([100, 100, 90, 85, 86, 88, 89, 90])
     bench = series([100, 100, 99, 98, 98, 99, 99, 100])
@@ -189,13 +192,14 @@ def test_backfill_keeps_only_causes_with_confirmed_sources(db):
 
     log = []
     cfg = {**CFG_SRC, "stocks": [{**UNH, "sector": "health_insurance"}]}
-    run.backfill(db, cfg, [], 5, web, explainer, lambda s: bench if s == "SPY" else closes, log)
-    rows = db.execute("SELECT category, abn_5d, origin FROM events").fetchall()
-    assert [(r[0], r[2]) for r in rows] == [("guidance", "backfill")] and rows[0][1] == -20.0
-    assert any("sources not confirmed" in line for line in log)
-    log.clear()  # a second backfill skips what it already knows
-    run.backfill(db, cfg, [], 5, web, explainer, lambda s: bench if s == "SPY" else closes, log)
-    assert db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
+    run.backfill(db, cfg, [], 5, web, explainer, lambda s: bench if s == "SPY" else closes, log, sleep=NOSLEEP)
+    rows = db.execute("SELECT category, abn_5d, origin, verified, sources FROM events ORDER BY verified DESC").fetchall()
+    assert [(r[0], r[2], r[3]) for r in rows] == [("guidance", "backfill", 1), ("other", "backfill", 0)]
+    assert rows[0][1] == -20.0 and "blog.example.com" in rows[1][4]  # the unconfirmed one keeps the cited link
+    assert any("saved as unconfirmed" in line for line in log)
+    log.clear()  # a second backfill skips what it already knows, confirmed or not
+    run.backfill(db, cfg, [], 5, web, explainer, lambda s: bench if s == "SPY" else closes, log, sleep=NOSLEEP)
+    assert db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 2
 
 
 def test_measure_fills_old_events(db):
@@ -205,3 +209,93 @@ def test_measure_fills_old_events(db):
     run.measure(db, {"stocks": [{"ticker": "UNH"}]}, lambda s: closes if s == "UNH" else None, log)
     row = db.execute("SELECT move_5d, abn_5d FROM events").fetchone()
     assert row[0] == -11.0 and row[1] is None and "measured" in log[0]
+
+
+def test_backfill_skips_a_move_the_agent_takes_too_long_on_and_carries_on(db):
+    import numpy as np
+    import review
+    c = list(100 * np.ones(300))
+    for i in range(100, 300):
+        c[i] = 80.0
+    for i in range(200, 300):
+        c[i] = 100.0
+    closes, bench = series(c), series([100.0] * 300)
+    web = Web({u: Page(u, 200, "<title>UnitedHealth</title>") for u in ("https://www.reuters.com/a",)})
+    calls = []
+
+    def explainer(stock, mv):
+        calls.append(mv["abn"])
+        if mv["abn"] > 0:
+            raise review.TookTooLong("no answer in 900 s")
+        return {"event_date": mv["start"], "category": "guidance", "impact": -1, "summary": "Cut its forecast.",
+                "sources": ["https://www.reuters.com/a"]}
+
+    log = []
+    cfg = {**CFG_SRC, "stocks": [{**UNH, "sector": "health_insurance"}]}
+    run.backfill(db, cfg, [], 5, web, explainer, lambda s: bench if s == "SPY" else closes, log, sleep=NOSLEEP)
+    assert len(calls) == 2 and any("took too long, skipped" in line for line in log)
+    assert db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
+
+
+def test_backfill_pauses_between_moves_and_waits_out_blocked_search(db):
+    import numpy as np
+    c = list(100 * np.ones(300))
+    for i in range(100, 300):
+        c[i] = 80.0
+    for i in range(200, 300):
+        c[i] = 100.0
+    closes, bench = series(c), series([100.0] * 300)
+    web = Web({"https://www.reuters.com/a": Page("https://www.reuters.com/a", 200, "<title>UnitedHealth</title>")})
+    slept, checks, calls = [], iter([False, True, True]), []
+
+    def explainer(stock, mv):
+        calls.append(mv["abn"])
+        return None
+
+    log = []
+    cfg = {**CFG_SRC, "stocks": [{**UNH, "sector": "health_insurance"}], "backfill_pause_s": 60,
+           "backfill_blocked_wait_s": 600}
+    run.backfill(db, cfg, [], 5, web, explainer, lambda s: bench if s == "SPY" else closes, log,
+                 search_ok=lambda: next(checks), sleep=slept.append)
+    assert len(calls) == 2 and slept == [600, 60]  # waited out the block once, then paused between the two moves
+    assert any("blocked, waiting" in line for line in log)
+
+
+def test_backfill_stops_instead_of_marking_moves_not_found_when_search_stays_blocked(db):
+    import numpy as np
+    c = list(100 * np.ones(300))
+    for i in range(100, 300):
+        c[i] = 80.0
+    closes, bench = series(c), series([100.0] * 300)
+    calls, log = [], []
+    cfg = {**CFG_SRC, "stocks": [{**UNH, "sector": "health_insurance"}], "backfill_blocked_tries": 2}
+    run.backfill(db, cfg, [], 5, Web({}), lambda s, mv: calls.append(1), lambda s: bench if s == "SPY" else closes,
+                 log, search_ok=lambda: False, sleep=NOSLEEP)
+    assert calls == [] and "still blocked, stopping" in log[-1]
+
+
+
+def test_unconfirmed_events_are_kept_apart_from_the_measured_history(db):
+    import json
+    for verified, move in ((True, -10.0), (False, -40.0)):
+        eid = memory.add(db, ticker="UNH", sector="health_insurance", event_date="2026-01-05", category="legal",
+                         summary=f"Probe {verified}", impact=-1, material=True, origin="backfill",
+                         sources=["https://x.example/a"], verified=verified)
+        memory.set_reaction(db, eid, {"move_2d": move, "move_5d": move, "abn_2d": move, "abn_5d": move})
+    h = memory.history(db, "UNH", "health_insurance", "legal")
+    assert h["company"]["n"] == 1 and h["company"]["median_pct"] == -10.0  # only the confirmed one counts
+    assert [r["summary"] for r in memory.recent(db, "UNH", days=100000)] == ["Probe True"]
+    u = memory.unconfirmed(db, "UNH")
+    assert len(u) == 1 and u[0]["moved_5d_vs_market_pct"] == -40.0 and u[0]["status"].startswith("UNCONFIRMED")
+    assert json.dumps(u)  # goes into prompts as JSON
+
+
+def test_assess_prompt_labels_unconfirmed_events_and_says_how_to_use_them():
+    import review
+    item = {"id": "a", "event_date": "2026-12-01", "category": "legal", "summary": "DOJ probe widens",
+            "history": {"company": None, "sector": None, "all": None}, "earlier": [],
+            "unconfirmed": [{"event_date": "2025-05-01", "category": "legal", "summary": "Earlier probe report",
+                             "moved_5d_vs_market_pct": -12.0}]}
+    p = review.assess_prompt({"ticker": "UNH", "name": "UnitedHealth"}, [item], "tech")
+    assert "UNCONFIRMED past event 2025-05-01 (legal): Earlier probe report -> -12.0%" in p
+    assert "Never base a call on unconfirmed events alone" in p

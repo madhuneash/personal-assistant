@@ -12,6 +12,8 @@ from __future__ import annotations
 import datetime
 import json
 import re
+import time
+import uuid
 from pathlib import Path
 
 from memory import CATEGORIES
@@ -25,6 +27,10 @@ CATEGORY_LIST = "\n".join(f"  {k}: {v}" for k, v in CATEGORIES.items())
 
 class Busy(Exception):
     """Hermes or its model is not answering (for example paused while a video renders)."""
+
+
+class TookTooLong(Busy):
+    """Hermes is up but did not finish this one request in time (the agent kept searching)."""
 
 
 def api_key() -> str:
@@ -53,17 +59,26 @@ def _num(v, lo=-90.0, hi=300.0):
     return round(x, 1) if lo <= x <= hi else None
 
 
+def session_id(name: str) -> str:
+    """A new Hermes conversation for every request. Each prompt carries everything it needs; one long-lived
+    conversation per stock grew until Hermes had to summarise it, the summary failed, and the backfill stopped."""
+    return f"{name}-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+
+
 def ask(client, session: str, content: str, timeout_s: float = 900) -> str:
     import httpx
 
     auth = {"Authorization": f"Bearer {api_key()}"}
+    session = session_id(session)
     try:
         models = client.get(f"{HERMES}/models", headers=auth, timeout=15).json().get("data", [])
         body = {"model": models[0]["id"] if models else "hermes-agent", "stream": False,
                 "messages": [{"role": "user", "content": content}]}
         r = client.post(f"{HERMES}/chat/completions", json=body, timeout=timeout_s,
                         headers={**auth, "X-Hermes-Session-Id": session})
-    except (httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError) as e:
+    except httpx.ReadTimeout as e:
+        raise TookTooLong(f"no answer in {timeout_s:.0f} s") from e
+    except (httpx.ConnectError, httpx.RemoteProtocolError) as e:
         raise Busy(type(e).__name__) from e
     if r.status_code >= 500:  # the model server is stopped while a story video renders
         raise Busy(f"HTTP {r.status_code}")
@@ -163,6 +178,12 @@ upgrades) can turn into a bull or bear run.
 6. Evidence: the measured history and the market's expected move below. Your 80% range must be at least as \
 wide as the expected move, and your chance must not be higher than the evidence supports."""
 
+UNCONFIRMED_RULE = (
+    "UNCONFIRMED past events are likely causes of past moves that only a single or untrusted source reported. "
+    "They are not in the measured history. Use one only when it clearly bears on this news (the same kind of event "
+    "or the same issue developing) and helps explain a bull or bear run; then say in reasoning that it is "
+    "unconfirmed. Never base a call on unconfirmed events alone, and do not raise chance_pct because of them.")
+
 ASSESS = """You estimate how confirmed news could move {name} ({ticker}), sector {sector}, over the next 5 \
 trading days, against the market. {guard}
 
@@ -178,6 +199,7 @@ Lessons from your past misses (apply where they fit):
 
 Measured history is how share prices really moved (5 trading days, against the market) after past events of the \
 same type. Start from it, then adjust for this event's size and context. With little history, keep the range wide.
+{unconfirmed_rule}
 
 {blocks}
 
@@ -219,11 +241,16 @@ def assess_prompt(stock: dict, items: list[dict], tech: str, extra: dict | None 
             lines.append("  history: none recorded yet for this event type")
         for r in it["earlier"]:
             lines.append(f"  earlier story {r['event_date']} ({r['category']}): {r['summary'][:160]}")
+        for r in it.get("unconfirmed", []):
+            mv = r["moved_5d_vs_market_pct"]
+            lines.append(f"  UNCONFIRMED past event {r['event_date']} ({r['category']}): {r['summary'][:140]}"
+                         + (f" -> {mv:+.1f}%" if mv is not None else ""))
         blocks.append("\n".join(lines))
     return ASSESS.format(name=stock["name"], ticker=stock["ticker"], sector=stock.get("sector", "unknown"),
                          guard=GUARD, scenarios=SCENARIOS, tech=tech, expected=expected, context=context,
                          scorecard=score, record=(extra or {}).get("record", "none yet"),
-                         lessons=(extra or {}).get("lessons", "none yet"), blocks="\n\n".join(blocks))
+                         lessons=(extra or {}).get("lessons", "none yet"), unconfirmed_rule=UNCONFIRMED_RULE,
+                         blocks="\n\n".join(blocks))
 
 
 ACTORS = {"company", "government", "regulator", "major_holder", "insider", "analyst", "partner_competitor",
@@ -269,9 +296,9 @@ def assess(client, stock: dict, items: list[dict], tech: str, extra: dict | None
 EXPLAIN = """Find out why {name} ({ticker}) shares moved {move:+.1f}% (against the market {abn:+.1f}%) between \
 {start} and {end}. {guard}
 
-Search the web for news from those dates. Report only what reliable news outlets, the company or regulators \
-said at the time; give the links to the articles you actually read (news articles or filings, not price pages), two or more when you can. If you cannot find a clear cause, set found to false. \
-Do not guess.
+Search the web for news from those dates, with at most 6 searches and page reads in all. Report only what reliable news outlets, the company or regulators \
+said at the time; give the links to the articles you actually read (news articles or filings, not price pages), two or more when you can. If those do not give a clear cause, stop and \
+set found to false. Do not guess.
 
 Event types:
 {categories}

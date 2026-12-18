@@ -147,6 +147,22 @@ def test_practice_records_corrected_forecasts_once_a_day(db):
     assert log == ["NVDA: practice 3 days -1.0%, 1 week -0.5%"]
 
 
+def test_practice_skips_a_stock_without_a_price_and_carries_on(db):
+    asked = []
+
+    def asker(tag, prompt):
+        asked.append(tag)
+        return json.dumps({"forecasts": [{"horizon": 3, "expected_move_pct": 1, "low_pct": -3, "high_pct": 4,
+                                          "chance_pct": 55}]})
+
+    no_price = {**PACK, "price": {**PACK["price"], "last": None}}
+    cfg = {"stocks": [{"ticker": "BNP.PA", "name": "BNP"}, {"ticker": "NVDA", "name": "Nvidia"}]}
+    log = []
+    learn.practice(db, cfg, asker, lambda tk: no_price if tk == "BNP.PA" else PACK, log, today=MON)
+    assert asked == ["NVDA"] and log[0] == "BNP.PA: no latest price, skipped"
+    assert db.execute("SELECT ticker FROM predictions").fetchall()[0][0] == "NVDA"
+
+
 def test_reflect_needs_real_misses_and_stores_lessons(db):
     log = []
     learn.reflect(db, lambda t, p: "{}", log)

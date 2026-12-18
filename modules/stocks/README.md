@@ -50,6 +50,29 @@ Install once:
 2. In `~/.hermes/config.yaml`, add `assistant-stocks` under `plugins: enabled`, and `stocks` under `platform_toolsets: api_server`.
 3. Restart the Hermes gateway so it loads the tool.
 
+## Live prices and quick answers (`live.py`, `outlook.py --quick`)
+
+**Live prices.** The always-on service `assistant-stocks-live` streams every watchlist price from Yahoo's free live feed (no account) into `~/.assistant/stocks/live.json`. It covers before-hours, regular and after-hours trading. US prices are real-time or close to it; London and Paris are usually about 15 minutes late.
+- When a stock moves 4% or more in the regular session (`live_move_pct` in the watchlist), you get an alert at once instead of at the next hourly check. The hourly check then skips its own big-move alert for that stock that day.
+- It reconnects by itself if the feed drops, and re-reads the watchlist every half hour.
+
+**Quick answers.** For "where will UNH go next week?", the `stock_outlook` tool answers from your agent's own forecasts made after last night's close (3 days, 1 week, 1 month), plus:
+- the live price, and how far it has moved since the forecast
+- any news stored since then
+
+The agent keeps the call or adjusts it, and says why. The evidence takes about 0.4 s instead of 2 s, and there is no web search unless something new and material has happened. A whole answer took 75 s in testing, against 86 s for the full route with a web search and several minutes before. Most of that time is the model thinking.
+
+The full route is still used when:
+- the question is about more than 1 month ahead
+- you ask for a detailed analysis
+- the stock has no forecast from the last 4 days (for example, a stock you don't monitor)
+
+```bash
+systemctl --user status assistant-stocks-live       # is the feed running
+cat ~/.assistant/stocks/live.json                   # the latest prices
+.venv/bin/python outlook.py --quick UNH        # what the quick answer sees
+```
+
 ## Self-teaching (`learn.py`)
 
 The agent checks its own forecasts and learns from them. The model itself is never retrained: what it learns is stored next to the event memory, where you can see it.

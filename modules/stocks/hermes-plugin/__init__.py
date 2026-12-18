@@ -21,10 +21,17 @@ SCHEMA = {
         "valuation, and its event memory (recent news, how similar past events moved it, how past estimates "
         "scored). Call it whenever the owner asks where a stock is heading, whether to buy or sell, or what "
         "happens after a move. Then follow how_to_answer in the result. Works for any ticker; watchlist names "
-        "like 'united health' are resolved."),
+        "like 'united health' are resolved. Use mode quick for any question up to 1 month ahead, buy or sell "
+        "questions included: it answers fast from your own forecasts of last night plus the live price, and "
+        "falls back to full by itself when there is none. Use mode full only for horizons beyond 1 month or when "
+        "the owner explicitly asks for a detailed or full analysis."),
     "parameters": {
         "type": "object", "required": ["stock"],
-        "properties": {"stock": {"type": "string", "description": "Ticker (UNH, BNP.PA, BME.L) or watchlist name."}},
+        "properties": {
+            "stock": {"type": "string", "description": "Ticker (UNH, BNP.PA, BME.L) or watchlist name."},
+            "mode": {"type": "string", "enum": ["quick", "full"],
+                     "description": "quick (default): up to 1 month ahead, buy/sell questions included. "
+                                    "full: only beyond 1 month, or when a detailed analysis is asked for."}},
     },
 }
 
@@ -37,8 +44,9 @@ def handle(args: dict, run=subprocess.run, **_kw) -> str:
     stock = str(args.get("stock") or "").strip()[:40]
     if not stock:
         return json.dumps({"error": "say which stock"})
+    flags = [] if str(args.get("mode") or "quick").lower() == "full" else ["--quick"]
     try:
-        p = run([PYTHON, "outlook.py", stock], cwd=APP, capture_output=True, text=True, timeout=180)
+        p = run([PYTHON, "outlook.py", *flags, stock], cwd=APP, capture_output=True, text=True, timeout=180)
     except subprocess.TimeoutExpired:
         return json.dumps({"error": "price data took too long; try again in a minute"})
     out = (p.stdout or "").strip().splitlines()

@@ -5,6 +5,7 @@
 #   3. the Hermes cron wrapper ~/.hermes/scripts/assistant_stocks.sh
 #   4. the hourly Hermes cron job "assistant-stocks" (no agent turn of its own: run.py calls Hermes for the review)
 #   5. self-teaching: "assistant-stocks-learn" weekdays 22:40 and "assistant-stocks-reflect" Sundays 23:15 (UK time)
+#   6. the always-on service "assistant-stocks-live": live prices in live.json and instant alerts on a 4% move
 set -euo pipefail
 APP="$HOME/.assistant/stocks/app"
 H="$HOME/.local/bin/hermes"
@@ -54,4 +55,24 @@ add_job() {  # name, schedule, script
 add_job assistant-stocks-learn "40 22 * * 1-5" assistant_stocks_learn_daily.sh
 # Sunday night: study the worst misses and write lessons
 add_job assistant-stocks-reflect "15 23 * * 0" assistant_stocks_reflect.sh
-echo "Installed. Watchlist: ~/.assistant/stocks/watchlist.yaml. Undo: hermes cron remove assistant-stocks (and assistant-stocks-learn, assistant-stocks-reflect)"
+
+# live prices for the watchlist (Yahoo's free stream): ~/.assistant/stocks/live.json, instant big-move alerts
+mkdir -p "$HOME/.config/systemd/user"
+cat > "$HOME/.config/systemd/user/assistant-stocks-live.service" <<EOF2
+[Unit]
+Description=the assistant: live watchlist prices (Yahoo stream) for quick stock answers and instant move alerts
+After=network-online.target
+
+[Service]
+WorkingDirectory=$APP
+ExecStart=$APP/.venv/bin/python -u live.py
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target
+EOF2
+systemctl --user daemon-reload
+systemctl --user enable assistant-stocks-live.service >/dev/null 2>&1
+systemctl --user restart assistant-stocks-live.service   # picks up new code and watchlist changes
+echo "Installed. Watchlist: ~/.assistant/stocks/watchlist.yaml. Undo: hermes cron remove assistant-stocks (and assistant-stocks-learn, assistant-stocks-reflect); systemctl --user disable --now assistant-stocks-live"

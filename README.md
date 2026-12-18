@@ -20,7 +20,7 @@ else talks to the local model only.
 | `modules/calendar/` | Calendar by voice | Python | `tests/` |
 | `modules/linkedin/` | LinkedIn post drafts and picture cards | Python | `tests/` |
 | `modules/page-reader/` | Hermes plugin that reads web pages and documents locally | Python | `tests/` |
-| `modules/stocks/` | Hourly stock watchlist check in Ubuntu: chart patterns with their track record, verified news, event memory and estimates; Hermes tool `stock_outlook` | Python | `test_*.py` (in Ubuntu: `modules/stocks/install.ps1 -TestsOnly`) |
+| `modules/stocks/` | Hourly stock watchlist check in Ubuntu: chart patterns with their track record, verified news, event memory (confirmed and unconfirmed) and estimates, live prices, self-teaching; Hermes tool `stock_outlook` with quick answers | Python | `test_*.py` (in Ubuntu: `modules/stocks/install.ps1 -TestsOnly`) |
 | `autostart/` | Starts everything at Windows sign-in (scheduled tasks and systemd units) | cmd, bash | |
 | `scripts/` | Installers, the app art, the test runner and the private-data check | bash, PowerShell, Python | |
 | `docs/` | Design decisions, the data-service design, and the Hermes feature review | Markdown | |

@@ -101,6 +101,13 @@ def test_big_move_alerts_once_a_day():
     assert entries == []
 
 
+def test_no_hourly_big_move_alert_when_the_live_feed_already_sent_one():
+    day = run.analyse(prices(-7)("NVDA", NOW))["price_date"]
+    entries, _ = run.run_once(CFG, {}, prices_for=prices(-7), news_for=lambda s: [], reviewer=None, now=NOW,
+                              live_alerted={t["ticker"]: day for t in CFG["stocks"]})
+    assert entries == []
+
+
 def test_price_failure_does_not_stop_news():
     def broken(tk, now):
         raise RuntimeError("no data")
@@ -145,3 +152,9 @@ def test_review_drops_old_news_re_reported():
            '"impact": "up", "summary": "Old deal."}]}'
     assert review.parse(text, {"a"})["a"]["ok"] is False
     assert "today is 20" in review.prompt({"name": "NVIDIA", "ticker": "NVDA"}, [], "x")
+
+
+def test_every_hermes_request_is_a_new_conversation():
+    import review
+    a, b = review.session_id("assistant-stocks-backfill-nvda"), review.session_id("assistant-stocks-backfill-nvda")
+    assert a != b and a.startswith("assistant-stocks-backfill-nvda-") and len(a) < 64

@@ -6,6 +6,11 @@ related coverage. The reaction is measured from prices, not guessed:
 
   move_2d / move_5d   close-to-close from the last close before the event to 2 and 5 trading days later
   abn_2d / abn_5d     the same minus the benchmark's move (market or sector fund): the part due to the news
+
+Two tiers. Confirmed events (verified=1) passed the source rules and are the only ones counted in the measured
+history. Unconfirmed events (verified=0) are a likely cause of a past move that only a single or untrusted source
+reported: kept apart, never counted in the statistics, and shown to the agent labelled as unconfirmed, to use
+only where one clearly bears on the question (decision 75).
 """
 from __future__ import annotations
 
@@ -49,7 +54,7 @@ CREATE TABLE IF NOT EXISTS events (
   summary TEXT NOT NULL, impact INTEGER, material INTEGER NOT NULL, origin TEXT NOT NULL,
   sources TEXT NOT NULL, created REAL NOT NULL,
   move_2d REAL, move_5d REAL, abn_2d REAL, abn_5d REAL, measured REAL,
-  est_move REAL, est_low REAL, est_high REAL
+  est_move REAL, est_low REAL, est_high REAL, verified INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS events_ticker ON events(ticker, event_date);
 CREATE VIRTUAL TABLE IF NOT EXISTS events_text USING fts5(summary, ticker UNINDEXED, tokenize='porter');
@@ -64,18 +69,21 @@ def connect(path: Path) -> sqlite3.Connection:
     for c in ("est_move", "est_low", "est_high"):  # databases made before estimates were kept
         if c not in cols:
             db.execute(f"ALTER TABLE events ADD COLUMN {c} REAL")
+    if "verified" not in cols:  # databases made before unconfirmed events were kept
+        db.execute("ALTER TABLE events ADD COLUMN verified INTEGER NOT NULL DEFAULT 1")
     import learn  # forecasts and lessons live in the same file
     learn.setup(db)
     return db
 
 
-def add(db, *, ticker, sector, event_date, category, summary, impact, material, origin, sources) -> int:
+def add(db, *, ticker, sector, event_date, category, summary, impact, material, origin, sources,
+        verified: bool = True) -> int:
     category = category if category in CATEGORIES else "other"
     cur = db.execute(
-        "INSERT INTO events (ticker, sector, event_date, category, summary, impact, material, origin, sources, created)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO events (ticker, sector, event_date, category, summary, impact, material, origin, sources, created,"
+        " verified) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (ticker, sector, event_date, category, summary, impact, int(bool(material)), origin, json.dumps(sources),
-         time.time()))
+         time.time(), int(bool(verified))))
     db.execute("INSERT INTO events_text (rowid, summary, ticker) VALUES (?,?,?)", (cur.lastrowid, summary, ticker))
     db.commit()
     return cur.lastrowid
@@ -137,17 +145,27 @@ def related(db, ticker: str, text: str, limit: int = 6, since_days: int = 365) -
         return []
     since = (date.today() - timedelta(days=since_days)).isoformat()
     rows = db.execute(
-        "SELECT e.* FROM events_text t JOIN events e ON e.id = t.rowid "
-        "WHERE events_text MATCH ? AND e.ticker = ? AND e.event_date >= ? ORDER BY e.event_date DESC LIMIT ?",
+        "SELECT e.* FROM events_text t JOIN events e ON e.id = t.rowid WHERE events_text MATCH ? AND e.ticker = ? "
+        "AND e.event_date >= ? AND e.verified = 1 ORDER BY e.event_date DESC LIMIT ?",
         (q, ticker, since, limit)).fetchall()
     return [_row(r) for r in rows]
 
 
 def recent(db, ticker: str, days: int = 30) -> list[dict]:
     since = (date.today() - timedelta(days=days)).isoformat()
-    rows = db.execute("SELECT * FROM events WHERE ticker=? AND event_date >= ? AND material=1 "
+    rows = db.execute("SELECT * FROM events WHERE ticker=? AND event_date >= ? AND material=1 AND verified=1 "
                       "ORDER BY event_date DESC LIMIT 10", (ticker, since)).fetchall()
     return [_row(r) for r in rows]
+
+
+def unconfirmed(db, ticker: str, limit: int = 12) -> list[dict]:
+    """This company's unconfirmed past events with how the stock really moved, newest first."""
+    rows = db.execute("SELECT * FROM events WHERE ticker=? AND verified=0 ORDER BY event_date DESC LIMIT ?",
+                      (ticker, limit)).fetchall()
+    return [{"event_date": r["event_date"], "category": r["category"], "summary": r["summary"][:200],
+             "moved_5d_vs_market_pct": r["abn_5d"] if r["abn_5d"] is not None else r["move_5d"],
+             "sources": json.loads(r["sources"])[:2], "status": "UNCONFIRMED: single or untrusted source"}
+            for r in rows]
 
 
 def _row(r) -> dict:
@@ -163,7 +181,7 @@ def history(db, ticker: str, sector: str | None, category: str) -> dict:
     """
     rows = [dict(r) for r in db.execute(
         "SELECT ticker, sector, event_date, summary, impact, abn_5d, move_5d, abn_2d, move_2d FROM events "
-        "WHERE category=? AND material=1 AND measured IS NOT NULL", (category,)).fetchall()]
+        "WHERE category=? AND material=1 AND verified=1 AND measured IS NOT NULL", (category,)).fetchall()]
 
     def pick(rs):
         moves = [(r["abn_5d"] if r["abn_5d"] is not None else r["move_5d"]) for r in rs]

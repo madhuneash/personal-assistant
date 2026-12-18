@@ -1,7 +1,7 @@
 """Evidence pack for "what will this stock do?": everything measured, nothing guessed.
 
-    .venv/bin/python outlook.py UNH            # JSON for the Hermes tool stock_outlook
-    .venv/bin/python outlook.py "united health" 3
+    .venv/bin/python outlook.py UNH            # JSON for the Hermes tool stock_outlook (full evidence)
+    .venv/bin/python outlook.py --quick UNH    # last night's forecasts + the live price (falls back to full)
 
 The agent writes the forecast from this pack. Every number in it is measured on the stock's own past or comes
 from filings, exchanges, options and broker data, so each reason it gives can point at something real.
@@ -34,7 +34,11 @@ GUIDE = (
     "each naming its number from the evidence, and say what would prove the call wrong. Search the web for the "
     "last few days' news if events look thin. Horizon stats overlap: with few separate_periods (under about 10) treat them as weak. Be honest: short-term calls are close to a coin toss unless the "
     "evidence lines up, so never claim more than about 70% for any direction, and say when the evidence is mixed. "
-    "Use your_forecast_record and lessons_from_past_misses: apply lessons that fit, and where corrections are active widen or narrow your ranges by range_scale, shift by lean_shift_pct and scale your confidence by chance_slope; say briefly how your past record shaped this answer. End with: analysis, not financial advice.")
+    "Use your_forecast_record and lessons_from_past_misses: apply lessons that fit, and where corrections are active widen or narrow your ranges by range_scale, shift by lean_shift_pct and scale your confidence by chance_slope; say briefly how your past record shaped this answer. "
+    "memory.unconfirmed_past_events are likely causes of past moves that only a single or untrusted source reported: "
+    "use one only where it clearly bears on the question (the same kind of event, or the same issue developing) and "
+    "helps explain a bull or bear run, label it unconfirmed, and never base a call or a higher chance on them alone. "
+    "End with: analysis, not financial advice.")
 
 
 def resolve(query: str, cfg: dict | None) -> dict:
@@ -131,6 +135,61 @@ def _r(v, n=2):
     return None if v is None or (isinstance(v, float) and math.isnan(v)) else round(float(v), n)
 
 
+QUICK_GUIDE = (
+    "Quick answer. last_night_forecasts were made by you after the close from the full evidence, and are scored "
+    "like all your forecasts. Answer the owner's question from them: for the horizon asked, give the direction, "
+    "range and chance, and the reasons in reasoning. Then check what changed since: price_now against start_price "
+    "(moved_since_pct), and news_since. If the price has already moved a large part of the range, or news_since "
+    "holds something material, adjust the call and say why; otherwise keep it and say nothing material has "
+    "changed. Do not search the web unless news_since is material and unexplained. Only if the owner asks about a "
+    "horizon beyond 1 month, or explicitly asks for a detailed analysis, call stock_outlook again with mode full. Never claim more "
+    "than about 70% for any direction. End with: analysis, not financial advice.")
+MAX_AGE_DAYS = 4  # a forecast older than this is not used for a quick answer
+
+
+def live_price(tk: str, live: dict | None = None) -> dict | None:
+    import live as live_mod
+    entry = (live if live is not None else live_mod.read_live()).get("prices", {}).get(tk)
+    if not live_mod.fresh(entry):
+        return None
+    return {k: entry.get(k) for k in ("price", "change_pct", "session", "time")}
+
+
+def quick(query: str, cfg: dict | None, db, today: date | None = None, live: dict | None = None) -> dict | None:
+    """Last night's practice forecasts with the live price and the news since. None when there is nothing recent."""
+    import learn
+    today = today or date.today()
+    stock = resolve(query, cfg)
+    tk = stock["ticker"]
+    newest = db.execute("SELECT MAX(made) FROM predictions WHERE ticker=? AND source='practice'", (tk,)).fetchone()[0]
+    if not newest or (today - date.fromisoformat(newest)).days > MAX_AGE_DAYS:
+        return None
+    rows = db.execute("SELECT * FROM predictions WHERE ticker=? AND source='practice' AND made=? ORDER BY horizon",
+                      (tk, newest)).fetchall()
+    now = live_price(tk, live)
+    start = rows[0]["start_price"]
+    names = {3: "3 days", 5: "1 week", 21: "1 month"}
+    forecasts = [{"horizon": names.get(r["horizon"], f"{r['horizon']} trading days"), "due": r["due"],
+                  "expected_move_pct": r["expected"], "range_pct": [r["low"], r["high"]], "chance_pct": r["chance"],
+                  "price_range": [_r(start * (1 + r["low"] / 100)), _r(start * (1 + r["high"] / 100))],
+                  "reasoning": r["reasoning"]} for r in rows]
+    news = [dict(r) for r in db.execute(
+        "SELECT event_date, category, substr(summary,1,240) AS summary, impact, material FROM events "
+        "WHERE ticker=? AND (event_date>=? OR created>=?) ORDER BY event_date DESC LIMIT 8",
+        (tk, newest, rows[0]["created"]))]
+    return {
+        "mode": "quick",
+        "stock": {"ticker": tk, "name": stock.get("name"), "sector": stock.get("sector")},
+        "last_night_forecasts": {"made": newest, "start_price": _r(start), "forecasts": forecasts},
+        "price_now": now or "no live price (market closed or feed down); last_night start_price is the latest close",
+        "moved_since_pct": _r((now["price"] / start - 1) * 100) if now and start else None,
+        "news_since": news,
+        "your_forecast_record": learn.record_text(learn.corrections(db)),
+        "lessons_from_past_misses": [x["text"] for x in learn.active_lessons(db, tk, stock.get("sector"))],
+        "how_to_answer": QUICK_GUIDE,
+    }
+
+
 def build(query: str, cfg: dict | None = None, today: date | None = None) -> dict:
     from datetime import datetime, timezone
 
@@ -143,7 +202,7 @@ def build(query: str, cfg: dict | None = None, today: date | None = None) -> dic
     except Exception:
         return {"error": f"no prices for {tk}; give the exact ticker (e.g. UNH, BNP.PA, BME.L)"}
     a = analyse(prices)
-    close = prices["daily_all"]["Close"]
+    close = prices["daily_all"]["Close"].dropna()  # Yahoo sometimes sends today's row with no price yet
     t = a["tech"]
     tech = {k: _r(v) for k, v in t.items()} if isinstance(t, dict) else {}
     moves = {f"{k}_pct": _r((close.iloc[-1] / close.iloc[-1 - n] - 1) * 100, 1)
@@ -157,7 +216,8 @@ def build(query: str, cfg: dict | None = None, today: date | None = None) -> dic
     pack = {
         "stock": {"ticker": tk, "name": stock.get("name"), "sector": stock.get("sector"),
                   "benchmark": benchmark(stock)},
-        "price": {"last": _r(close.iloc[-1]), "date": str(close.index[-1].date()), "moves": moves},
+        "price": {"last": _r(close.iloc[-1]), "date": str(close.index[-1].date()), "moves": moves,
+                  "live": live_price(tk)},
         "technical": tech,
         "chart_signals_now": signals,
         "after_similar_moves": {"1_day": after_similar_moves(close, 1), "3_days": after_similar_moves(close, 3)},
@@ -175,7 +235,9 @@ def build(query: str, cfg: dict | None = None, today: date | None = None) -> dic
             "measured_past_events": [
                 dict(r) for r in db.execute(
                     "SELECT event_date, category, substr(summary,1,200) AS summary, abn_5d FROM events WHERE ticker=? "
-                    "AND material=1 AND measured IS NOT NULL ORDER BY event_date DESC LIMIT 12", (tk,))],
+                    "AND material=1 AND verified=1 AND measured IS NOT NULL ORDER BY event_date DESC LIMIT 12",
+                    (tk,))],
+            "unconfirmed_past_events": memory.unconfirmed(db, tk),
             "history_by_type": {c: memory.best_estimate(memory.history(db, tk, stock.get("sector"), c))
                                 for c in {r["category"] for r in recent}},
             "estimate_scorecard": memory.scorecard(db),
@@ -195,14 +257,23 @@ def main(argv: list[str]) -> int:
 
     import yaml
     warnings.filterwarnings("ignore")
+    fast = bool(argv) and argv[0] == "--quick"
+    argv = argv[1:] if fast else argv
     if not argv:
-        print(json.dumps({"error": "usage: outlook.py TICKER-or-NAME"}))
+        print(json.dumps({"error": "usage: outlook.py [--quick] TICKER-or-NAME"}))
         return 2
     try:
         cfg = yaml.safe_load((HOME / "watchlist.yaml").read_text(encoding="utf-8"))
     except FileNotFoundError:
         cfg = None
-    print(json.dumps(build(" ".join(argv), cfg), ensure_ascii=False, default=str))
+    pack = None
+    if fast and (HOME / "memory.db").exists():
+        pack = quick(" ".join(argv), cfg, memory.connect(HOME / "memory.db"))
+    if pack is None:
+        pack = build(" ".join(argv), cfg)
+        if fast and "error" not in pack:
+            pack["mode"] = "full (no forecast from the last few nights for this stock)"
+    print(json.dumps(pack, ensure_ascii=False, default=str))
     return 0
 
 

@@ -24,8 +24,10 @@ import yaml
 
 import drivers
 import learn
+import live as live_feed
 import memory
 import news as news_mod
+import review
 import ta
 
 HOME = Path(os.environ.get("ASSISTANT_STOCKS_HOME", Path.home() / ".assistant" / "stocks"))
@@ -160,7 +162,8 @@ def remember_and_assess(db, stock, confirmed, reviewed, assessor, tech, log, ext
                    if r["id"] != ids.get(c["id"])}
         asks.append({"id": c["id"], "event_date": c["event_date"], "category": c["category"],
                      "summary": c["summary"], "history": hist,
-                     "earlier": sorted(earlier.values(), key=lambda r: r["event_date"], reverse=True)[:8]})
+                     "earlier": sorted(earlier.values(), key=lambda r: r["event_date"], reverse=True)[:8],
+                     "unconfirmed": memory.unconfirmed(db, tk, limit=6)})
         c["history"] = memory.best_estimate(hist)
     estimates = {}
     if assessor is not None:
@@ -181,7 +184,7 @@ def remember_and_assess(db, stock, confirmed, reviewed, assessor, tech, log, ext
 
 
 def run_once(cfg: dict, state: dict, *, prices_for, news_for, reviewer, now: datetime | None = None,
-             db=None, assessor=None, drivers_for=None) -> tuple[list, list]:
+             db=None, assessor=None, drivers_for=None, live_alerted: dict | None = None) -> tuple[list, list]:
     """Returns (inbox entries, log lines). Everything that touches the network is injected, for tests."""
     now = now or datetime.now(timezone.utc)
     now_ts = now.timestamp()
@@ -203,7 +206,8 @@ def run_once(cfg: dict, state: dict, *, prices_for, news_for, reviewer, now: dat
                     new_signals.append(s)
                     sent_signals[k] = now_ts
             if abs(analysis["change_pct"]) >= float(cfg.get("big_move_pct", 5)) \
-                    and big.get(tk) != analysis["price_date"]:
+                    and big.get(tk) != analysis["price_date"] \
+                    and (live_alerted or {}).get(tk) != analysis["price_date"]:  # the live feed already told you
                 move = analysis["change_pct"]
                 big[tk] = analysis["price_date"]
         except Exception as e:
@@ -423,9 +427,33 @@ def check_sources(client, urls: list[str], stock: dict, cfg: dict) -> list[news_
     return kept
 
 
-def backfill(db, cfg: dict, tickers: list[str], top: int, client, explainer, closes_for, log: list) -> None:
+class Echo(list):
+    """A log that also prints each line as it is added, so a long run's progress shows in its log file."""
+    def append(self, line):
+        super().append(line)
+        print(line, flush=True)
+
+
+def search_works(client, base: str = SEARX) -> bool:
+    """True when general web search (what the agent uses) still returns results."""
+    try:
+        r = client.get(f"{base}/search", params={"q": "stock market news", "format": "json"}, timeout=60)
+        return r.status_code == 200 and len(r.json().get("results", [])) >= 5
+    except Exception:
+        return False
+
+
+def backfill(db, cfg: dict, tickers: list[str], top: int, client, explainer, closes_for, log: list,
+             search_ok=None, sleep=time.sleep) -> None:
     """Teach the memory each stock's past: its biggest moves, why they happened (with checked sources), and
-    the measured reaction. Moves whose cause cannot be confirmed are skipped."""
+    the measured reaction. Moves whose cause cannot be confirmed are skipped.
+
+    Search engines block heavy use, so it pauses `backfill_pause_s` between moves, and before each move checks
+    that web search still answers (`search_ok`). When it does not, it waits `backfill_blocked_wait_s` and checks
+    again, and stops after `backfill_blocked_tries` failed checks rather than marking moves "not found"."""
+    pause = float(cfg.get("backfill_pause_s", 90))
+    wait, tries = float(cfg.get("backfill_blocked_wait_s", 900)), int(cfg.get("backfill_blocked_tries", 4))
+    first = True
     for stock in cfg["stocks"]:
         if tickers and stock["ticker"] not in tickers:
             continue
@@ -439,8 +467,23 @@ def backfill(db, cfg: dict, tickers: list[str], top: int, client, explainer, clo
         for mv in big_moves(closes, bench, top):
             if memory.exists(db, tk, mv["start"]):
                 continue
+            if not first:
+                sleep(pause)
+            first = False
+            if search_ok is not None:
+                for n in range(tries + 1):
+                    if search_ok():
+                        break
+                    if n == tries:
+                        log.append(f"{tk} {mv['start']}: web search still blocked, stopping")
+                        return
+                    log.append(f"web search blocked, waiting {wait:.0f} s")
+                    sleep(wait)
             try:
                 found = explainer(stock, mv)
+            except review.TookTooLong:
+                log.append(f"{tk} {mv['start']} {mv['abn']:+.1f}%: took too long, skipped")
+                continue
             except Exception as e:
                 log.append(f"{tk} {mv['start']}: agent unavailable ({type(e).__name__}), stopping")
                 return
@@ -448,17 +491,20 @@ def backfill(db, cfg: dict, tickers: list[str], top: int, client, explainer, clo
                 log.append(f"{tk} {mv['start']} {mv['abn']:+.1f}%: cause not found")
                 continue
             items = check_sources(client, found["sources"], stock, cfg)
-            if not items:  # one opened trusted page is enough here: the price move itself is the second witness
-                log.append(f"{tk} {mv['start']} {mv['abn']:+.1f}%: sources not confirmed ({found['summary'][:70]})")
-                continue
+            verified = bool(items)  # one opened trusted page is enough here: the price move is the second witness
             eid = memory.add(db, ticker=tk, sector=stock.get("sector"), event_date=found["event_date"],
                              category=found["category"], summary=found["summary"], impact=found["impact"],
-                             material=True, origin="backfill", sources=[i.url for i in items])
+                             material=True, origin="backfill", verified=verified,
+                             sources=[i.url for i in items] if verified else list(found["sources"])[:4])
             r = memory.reaction(closes, bench, found["event_date"])
             if r:
                 memory.set_reaction(db, eid, r)
-            log.append(f"{tk} {found['event_date']} {found['category']}: {found['summary'][:80]} "
-                       f"({mv['abn']:+.1f}% vs market)")
+            if verified:
+                log.append(f"{tk} {found['event_date']} {found['category']}: {found['summary'][:80]} "
+                           f"({mv['abn']:+.1f}% vs market)")
+            else:  # kept apart, never counted in the history (decision 75)
+                log.append(f"{tk} {mv['start']} {mv['abn']:+.1f}%: sources not confirmed, saved as unconfirmed "
+                           f"({found['summary'][:70]})")
 
 
 def main(argv: list[str]) -> int:
@@ -493,8 +539,9 @@ def main(argv: list[str]) -> int:
             if "--backfill" in argv:
                 rest = [a for a in argv if not a.startswith("--")]
                 top = int(rest.pop(0)) if rest and rest[0].isdigit() else 12
-                backfill(db, cfg, rest, top, client, lambda s, mv: review.explain(client, s, mv), closes_for, log)
-                print("\n".join(log))
+                log = Echo()
+                backfill(db, cfg, rest, top, client, lambda s, mv: review.explain(client, s, mv), closes_for, log,
+                         search_ok=lambda: search_works(client))
                 print(f"assistant-stocks backfill: done in {time.time() - started:.0f} s")
                 return 0
             entries, log = run_once(
@@ -503,6 +550,7 @@ def main(argv: list[str]) -> int:
                 news_for=lambda stock: fetch_news(client, stock, cfg),
                 reviewer=lambda stock, stories, tech: review.review(client, stock, stories, tech),
                 db=db, assessor=lambda stock, items, tech, extra: review.assess(client, stock, items, tech, extra),
+                live_alerted=live_feed.read_live().get("alerted", {}),
                 drivers_for=lambda stock, a: drivers.snapshot(
                     stock["ticker"], a["price"] if a else 0, closes_for(stock["ticker"]), set(state.get("data_seen", {}))))
         measure(db, cfg, closes_for, log)

@@ -63,10 +63,41 @@ def test_plugin_runs_the_module_and_passes_errors_on():
         return subprocess.CompletedProcess(cmd, 0, stdout='noise\n{"stock": {"ticker": "UNH"}}\n', stderr="")
 
     assert json.loads(p.handle({"stock": "united health"}, run=ok)) == {"stock": {"ticker": "UNH"}}
-    assert calls[0][0][1:] == ["outlook.py", "united health"]
+    assert calls[0][0][1:] == ["outlook.py", "--quick", "united health"]
+    p.handle({"stock": "UNH", "mode": "full"}, run=ok)
+    assert calls[1][0][1:] == ["outlook.py", "UNH"]
 
     def bad(cmd, **kw):
         return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Traceback ... KeyError")
 
     assert "failed" in json.loads(p.handle({"stock": "UNH"}, run=bad))["error"]
     assert json.loads(p.handle({}, run=ok))["error"] == "say which stock"
+
+
+def test_quick_answer_uses_last_nights_forecasts_and_the_live_price(tmp_path):
+    import time
+    from datetime import date
+
+    import learn
+    import memory
+    db = memory.connect(tmp_path / "m.db")
+    cfg = {"stocks": [{"ticker": "UNH", "name": "UnitedHealth", "sector": "health"}]}
+    assert outlook.quick("UNH", cfg, db, today=date(2026, 12, 16)) is None  # nothing practised yet
+    for h, e in ((3, 0.5), (5, 1.0), (21, 2.0)):
+        learn.record(db, ticker="UNH", source="practice", horizon=h, start_price=400.0, made=date(2026, 12, 15),
+                     est={"expected_move_pct": e, "low_pct": -4, "high_pct": 6, "chance_pct": 56,
+                          "reasoning": f"why {h}"})
+    memory.add(db, ticker="UNH", sector="health", event_date="2026-12-16", category="legal",
+               summary="Judge dismissed the fraud case", impact=1, material=True, origin="live", sources=[])
+    live = {"prices": {"UNH": {"price": 412.0, "change_pct": 3.0, "session": "regular",
+                               "time": "2026-12-16T15:00:00+00:00", "received": time.time()}}}
+    q = outlook.quick("united health", cfg, db, today=date(2026, 12, 16), live=live)
+    f = q["last_night_forecasts"]
+    assert q["mode"] == "quick" and f["made"] == "2026-12-15" and f["start_price"] == 400.0
+    assert [x["horizon"] for x in f["forecasts"]] == ["3 days", "1 week", "1 month"]
+    assert f["forecasts"][1]["price_range"] == [384.0, 424.0] and f["forecasts"][1]["reasoning"] == "why 5"
+    assert q["price_now"]["price"] == 412.0 and q["moved_since_pct"] == 3.0
+    assert q["news_since"][0]["summary"] == "Judge dismissed the fraud case"
+    assert outlook.quick("UNH", cfg, db, today=date(2026, 12, 21)) is None  # too old: full answer instead
+    stale = {"prices": {"UNH": {**live["prices"]["UNH"], "received": time.time() - 3600}}}
+    assert isinstance(outlook.quick("UNH", cfg, db, today=date(2026, 12, 16), live=stale)["price_now"], str)
