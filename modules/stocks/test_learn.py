@@ -209,3 +209,52 @@ def test_report(db):
     fill(db, 3, expected=1, low=-2, high=4, actual=2)
     r = learn.report(db)
     assert "short: 3 scored" in r and "Active lessons:" in r and "none yet" in r
+
+
+def test_kronos_is_recorded_apart_shown_with_its_record_and_flagged_when_extreme(db):
+    seen = []
+
+    def asker(tag, prompt):
+        seen.append(prompt)
+        return json.dumps({"forecasts": [{"horizon": 5, "expected_move_pct": 1, "low_pct": -4, "high_pct": 5,
+                                          "chance_pct": 55}]})
+
+    pack = {**PACK, "horizon_stats": {"horizons": {"1 week": {"all": {"median_pct": 0.5, "low_pct": -6.0,
+                                                                        "high_pct": 7.0, "up_share": 0.53}}}}}
+    fc = {5: {"expected_move_pct": 2.0, "low_pct": -3.0, "high_pct": 6.0, "chance_pct": 66.0},
+          21: {"expected_move_pct": 40.0, "low_pct": 30.0, "high_pct": 50.0, "chance_pct": 100.0}}
+    log = []
+    learn.practice(db, {"stocks": [{"ticker": "NVDA", "name": "Nvidia"}]}, asker, lambda tk: pack, log, today=MON,
+                   kronos_for=lambda tk: fc)
+    rows = db.execute("SELECT source, horizon, expected FROM predictions ORDER BY source, horizon").fetchall()
+    assert [tuple(r) for r in rows] == [("kronos", 5, 2.0), ("kronos", 21, 40.0), ("practice", 5, 1.0)]
+    shown = json.loads(seen[0].split("Evidence:\n", 1)[1].split("\n\nReply with", 1)[0])["kronos_forecast"]
+    assert shown["forecasts"]["1 week"]["outside_usual_range"] is False
+    assert shown["forecasts"]["1 month"]["outside_usual_range"] is False  # no usual band known for 1 month here
+    assert shown["record"] == {"short": "nothing scored yet", "month": "nothing scored yet"}
+    v = learn.kronos_view({5: {**fc[5], "expected_move_pct": 12.0}}, pack, {})
+    assert v["forecasts"]["1 week"]["outside_usual_range"] is True
+
+
+def test_kronos_scores_never_move_the_agents_corrections(db):
+    fill(db, 40, expected=2, low=-1, high=5, actual=3)  # the agent: well calibrated
+    for _ in range(40):  # kronos: badly wrong
+        i = learn.record(db, ticker="T", source="kronos", horizon=5, start_price=100,
+                         est=est(20, 15, 25, 90), made=MON, baseline={"median_pct": 0.0, "up_share": 0.5})
+        db.execute("UPDATE predictions SET scored=?, actual=-5, dir_right=0, inside=0, abs_err=25, baseline_err=5 "
+                   "WHERE id=?", (__import__("time").time(), i))
+    db.commit()
+    c = learn.corrections(db)["short"]
+    assert c["scored"] == 40 and c["lean_shift_pct"] >= 0  # only the agent's 40
+    assert "kronos short: 40 scored" in learn.report(db)
+
+
+def test_kronos_failure_does_not_stop_practice(db):
+    def boom(tk):
+        raise RuntimeError("no model")
+    log = []
+    learn.practice(db, {"stocks": [{"ticker": "NVDA", "name": "Nvidia"}]},
+                   lambda t, p: json.dumps({"forecasts": [{"horizon": 5, "expected_move_pct": 1, "low_pct": -4,
+                                                           "high_pct": 5, "chance_pct": 55}]}),
+                   lambda tk: PACK, log, today=MON, kronos_for=boom)
+    assert log[0] == "NVDA: kronos failed (RuntimeError)" and "practice" in log[1]

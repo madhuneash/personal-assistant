@@ -30,7 +30,10 @@ GUIDE = (
     "rates first: horizon_stats (this stock's own history, and in its current trend), after_similar_moves for the "
     "next days after a big move; then adjust with chart signals that passed their track-record test, the "
     "options-implied move, recent events and their measured history, drivers (insiders, holders, analysts, "
-    "results date), and for months ahead valuation and analyst targets. Give the 3-5 reasons that matter most, "
+    "results date), and for months ahead valuation and analyst targets. For the owner's long-term questions use "
+    "run_watch (momentum leader status, its tested edge, and the buy plan); when they ask what price to buy at, "
+    "give run_watch.buy_plan's best price, buy zone, dip odds and where the trend fails, and say waiting can miss "
+    "a run that never dips. Give the 3-5 reasons that matter most, "
     "each naming its number from the evidence, and say what would prove the call wrong. Search the web for the "
     "last few days' news if events look thin. Horizon stats overlap: with few separate_periods (under about 10) treat them as weak. Be honest: short-term calls are close to a coin toss unless the "
     "evidence lines up, so never claim more than about 70% for any direction, and say when the evidence is mixed. "
@@ -248,8 +251,31 @@ def build(query: str, cfg: dict | None = None, today: date | None = None) -> dic
                                         "corrections": {b: {k: v for k, v in c.items() if k != "stats"}
                                                         for b, c in corr.items()}}
         pack["lessons_from_past_misses"] = learn.active_lessons(db, tk, stock.get("sector"))
+    rw = run_watch(tk, prices["daily_all"])
+    if rw:
+        pack["run_watch"] = rw
     pack["how_to_answer"] = GUIDE
     return pack
+
+
+def run_watch(tk: str, daily) -> dict | None:
+    """The nightly run watch's reading (momentum leader or not) and today's buy plan, for long-term questions."""
+    import runwatch
+    state = runwatch.load_json(runwatch.HOME / "runwatch_state.json", {})
+    if tk not in state.get("status", {}):
+        return None
+    stats = runwatch.load_json(runwatch.HOME / "runwatch_stats.json", None)
+    try:
+        plan = runwatch.entry_plan(daily, stats, tk)
+    except Exception:
+        plan = None
+    p = (stats or {}).get("pooled") or {}
+    return {"momentum_leader": state["status"][tk],
+            "what_that_means": "top 30% of the S&P 500 and FTSE 100 by 12-month strength, above its 200-day average, "
+                               "market in an uptrend; the one signal that beat the market over months in tests",
+            "tested": {"after_becoming_a_leader_12m_excess_pct": p.get("ex252_mean"),
+                       "any_stock_12m_excess_pct": p.get("any_day_ex252_mean")},
+            "buy_plan": plan}
 
 
 def main(argv: list[str]) -> int:

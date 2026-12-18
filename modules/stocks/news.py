@@ -173,6 +173,79 @@ def from_searx(client, base: str, stock: dict, cfg: dict) -> list[Item]:
     return items
 
 
+GDELT = "https://api.gdeltproject.org/api/v2/doc/doc"
+
+
+class GdeltGate:
+    """GDELT asks for at most one request every 5 seconds and refuses an address that asks more. This keeps a
+    gap between requests and, after a refusal, leaves GDELT alone for `cooldown_s` (remembered across runs)."""
+
+    def __init__(self, path, gap_s: float = 8, cooldown_s: float = 3 * 3600, sleep=time.sleep, clock=time.time):
+        self.path, self.gap_s, self.cooldown_s, self.sleep, self.clock = path, gap_s, cooldown_s, sleep, clock
+        self.last = 0.0
+        try:
+            import json
+            self.until = float(json.loads(open(path, encoding="utf-8").read()).get("until", 0))
+        except Exception:
+            self.until = 0.0
+
+    def open(self) -> bool:
+        return self.clock() >= self.until
+
+    def wait(self) -> None:
+        gap = self.last + self.gap_s - self.clock()
+        if gap > 0:
+            self.sleep(gap)
+        self.last = self.clock()
+
+    def refused(self) -> None:
+        import json
+        self.until = self.clock() + self.cooldown_s
+        try:
+            with open(self.path, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"until": self.until}))
+        except OSError:
+            pass
+
+
+def from_gdelt(client, stock: dict, cfg: dict, gate: GdeltGate, hours: int = 72) -> list[Item]:
+    """Recent articles about the company from GDELT's global news index, kept only from trusted or the company's
+    own sites (the same rule as every other source). Nothing when GDELT is cooling down or refuses."""
+    if not cfg.get("gdelt", True) or not gate.open():
+        return []
+    terms = [stock["name"]] + list(stock.get("aliases", []))[:1]
+    query = "(" + " OR ".join(f'"{t}"' for t in terms) + ")" if len(terms) > 1 else f'"{terms[0]}"'
+    gate.wait()
+    try:
+        r = client.get(GDELT, params={"query": query, "mode": "artlist", "format": "json", "maxrecords": 75,
+                                      "timespan": f"{hours}h", "sort": "datedesc"}, timeout=40)
+        data = r.json() if r.text.strip().startswith("{") else None
+    except Exception:
+        data = None
+    if data is None:  # "Please limit requests..." or no answer
+        gate.refused()
+        return []
+    items, seen = [], set()
+    for a in data.get("articles", []):
+        url, title = a.get("url", ""), (a.get("title") or "").strip()
+        if not url.startswith("https://") or url in seen or not mentions(title, stock):
+            continue
+        tier = classify(url, title, stock, cfg)
+        if not tier:
+            continue
+        seen.add(url)
+        items.append(Item(title, url, registrable(domain(url)), "", _gdelt_date(a.get("seendate")), tier))
+    return items
+
+
+def _gdelt_date(s: str | None) -> float | None:
+    from datetime import datetime, timezone
+    try:
+        return datetime.strptime(s or "", "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
 SEC_FORMS = {"8-K": "current report (major event)", "10-Q": "quarterly report", "10-K": "annual report",
              "6-K": "foreign issuer report", "SC 13D": "major shareholder stake", "SC 13G": "major shareholder stake",
              "S-1": "share registration", "S-3": "share registration", "424B5": "share offering prospectus"}

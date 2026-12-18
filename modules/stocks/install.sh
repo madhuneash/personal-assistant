@@ -37,12 +37,17 @@ cat > "$HOME/.hermes/scripts/assistant_stocks_learn_daily.sh" <<EOF2
 #!/usr/bin/env bash
 exec "$HOME/.hermes/scripts/assistant_stocks_learn.sh" daily
 EOF2
+cat > "$HOME/.hermes/scripts/assistant_stocks_runwatch.sh" <<EOF2
+#!/usr/bin/env bash
+# assistant-stocks run watch (written by modules/stocks/install.sh): momentum leaders, scan, buy plans
+cd "$APP" && exec "$APP/.venv/bin/python" runwatch.py nightly
+EOF2
 cat > "$HOME/.hermes/scripts/assistant_stocks_reflect.sh" <<EOF2
 #!/usr/bin/env bash
 exec "$HOME/.hermes/scripts/assistant_stocks_learn.sh" reflect
 EOF2
 chmod 700 "$HOME/.hermes/scripts/assistant_stocks_learn.sh" "$HOME/.hermes/scripts/assistant_stocks_learn_daily.sh" \
-  "$HOME/.hermes/scripts/assistant_stocks_reflect.sh"
+  "$HOME/.hermes/scripts/assistant_stocks_reflect.sh" "$HOME/.hermes/scripts/assistant_stocks_runwatch.sh"
 
 has_job() { "$H" cron list 2>/dev/null | grep -qE "Name: +$1\$"; }
 add_job() {  # name, schedule, script
@@ -51,6 +56,8 @@ add_job() {  # name, schedule, script
       --deliver local --failure-deliver local --catch-up off --no-wrap-response
   fi
 }
+# weekdays after the US close: momentum leaders on the watchlist, the S&P 500 and FTSE 100 scan, buy plans
+add_job assistant-stocks-runwatch "50 21 * * 1-5" assistant_stocks_runwatch.sh
 # weekdays after the US close: score what fell due, refresh corrections, practise on every stock
 add_job assistant-stocks-learn "40 22 * * 1-5" assistant_stocks_learn_daily.sh
 # Sunday night: study the worst misses and write lessons
@@ -75,4 +82,4 @@ EOF2
 systemctl --user daemon-reload
 systemctl --user enable assistant-stocks-live.service >/dev/null 2>&1
 systemctl --user restart assistant-stocks-live.service   # picks up new code and watchlist changes
-echo "Installed. Watchlist: ~/.assistant/stocks/watchlist.yaml. Undo: hermes cron remove assistant-stocks (and assistant-stocks-learn, assistant-stocks-reflect); systemctl --user disable --now assistant-stocks-live"
+echo "Installed. Watchlist: ~/.assistant/stocks/watchlist.yaml. Undo: hermes cron remove assistant-stocks (and assistant-stocks-learn, assistant-stocks-reflect, assistant-stocks-runwatch); systemctl --user disable --now assistant-stocks-live"

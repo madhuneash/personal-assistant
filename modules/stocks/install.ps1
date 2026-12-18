@@ -6,8 +6,10 @@ $distro = 'Ubuntu-24.04'
 $user = (wsl.exe -d $distro -e whoami).Trim()
 $dest = "\\wsl.localhost\$distro\home\$user\.assistant\stocks\app"
 New-Item -ItemType Directory -Force $dest | Out-Null
-$files = 'ta.py', 'news.py', 'review.py', 'run.py', 'memory.py', 'drivers.py', 'outlook.py', 'test_outlook.py', 'learn.py', 'test_learn.py', 'live.py', 'test_live.py', 'test_memory.py', 'test_drivers.py', 'pyproject.toml', 'watchlist.example.yaml', 'install.sh',
-         'test_ta.py', 'test_news.py', 'test_run.py'
+$files = 'ta.py', 'news.py', 'review.py', 'run.py', 'memory.py', 'drivers.py', 'outlook.py', 'test_outlook.py', 'learn.py', 'test_learn.py', 'live.py', 'test_live.py', 'tone.py', 'test_tone.py', 'test_memory.py', 'test_drivers.py', 'pyproject.toml', 'watchlist.example.yaml', 'install.sh',
+         'test_ta.py', 'test_news.py', 'test_run.py', 'kronos_fc.py', 'test_kronos_fc.py', 'runwatch.py', 'test_runwatch.py', 'universe.py',
+         'kronos_model\__init__.py', 'kronos_model\kronos.py', 'kronos_model\module.py', 'kronos_model\LICENSE'
+New-Item -ItemType Directory -Force (Join-Path $dest 'kronos_model') | Out-Null
 foreach ($f in $files) {
     # Linux line endings, so bash and Python read them cleanly
     $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $f)) -replace "`r`n", "`n"

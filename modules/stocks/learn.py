@@ -126,9 +126,13 @@ def score_due(db, closes_for, today: date | None = None) -> list[str]:
 
 # ---------- corrections ----------
 
-def _scored(db, horizon_bucket: str | None = None, since_days: int = WINDOW_DAYS, ticker: str | None = None):
+def _scored(db, horizon_bucket: str | None = None, since_days: int = WINDOW_DAYS, ticker: str | None = None,
+            source: str | None = None):
+    """Scored forecasts. source None: the agent's own (alerts and practice); "kronos": Kronos's, kept apart so its
+    record never moves the agent's corrections."""
     cutoff = time.time() - since_days * 86400
-    rows = db.execute("SELECT * FROM predictions WHERE scored IS NOT NULL AND scored >= ?" +
+    where = " AND source = 'kronos'" if source == "kronos" else " AND source != 'kronos'"
+    rows = db.execute("SELECT * FROM predictions WHERE scored IS NOT NULL AND scored >= ?" + where +
                       (" AND ticker=?" if ticker else ""), (cutoff, ticker) if ticker else (cutoff,)).fetchall()
     return [r for r in rows if horizon_bucket is None or bucket(r["horizon"]) == horizon_bucket]
 
@@ -261,6 +265,9 @@ price when each horizon ends, and your corrections and lessons come from those s
 Do not search the web; use only the evidence below. Forecast the move from the last close over the next 3 \
 trading days, 1 week (5) and 1 month (21). Start from the base rates in horizon_stats (and after_similar_moves \
 for the short ones); move away from them only for evidence that is in the pack, and say which.
+kronos_forecast, when present, is a candlestick model's forecast with its own scored record: give it weight only \
+as far as that record beats the plain baseline, treat it as weak while it has few scored forecasts, and ignore \
+any horizon marked outside_usual_range.
 
 Lessons from your past misses (apply where they fit):
 {lessons}
@@ -369,8 +376,26 @@ def baseline_for(pack: dict, horizon: int) -> dict | None:
     return h.get("same_trend") or h.get("all")
 
 
+def kronos_view(fc: dict, pack: dict, rec: dict) -> dict:
+    """What the agent sees of a Kronos forecast: per horizon the median, range and chance, flagged when the median
+    is outside the stock's own usual 80% band for that horizon, plus Kronos's scored record."""
+    hs = pack.get("horizon_stats", {}).get("horizons", {})
+    out = {}
+    for h, g in fc.items():
+        usual = (hs.get(HORIZONS.get(h, ""), {}) or {}).get("all") or {}
+        lo, hi = usual.get("low_pct"), usual.get("high_pct")
+        out[HORIZONS.get(h, f"{h} days")] = {
+            **{k: g[k] for k in ("expected_move_pct", "low_pct", "high_pct", "chance_pct")},
+            "outside_usual_range": bool(lo is not None and hi is not None and not lo <= g["expected_move_pct"] <= hi)}
+    return {"forecasts": out, "record": rec}
+
+
+def kronos_record(db) -> dict:
+    return {b: stats(_scored(db, b, source="kronos")) or "nothing scored yet" for b in ("short", "month")}
+
+
 def practice(db, cfg: dict, asker, pack_for, log: list, stocks: list[dict] | None = None,
-             today: date | None = None) -> None:
+             today: date | None = None, kronos_for=None) -> None:
     from review import GUARD
     today = today or date.today()
     corr = corrections(db)
@@ -390,6 +415,17 @@ def practice(db, cfg: dict, asker, pack_for, log: list, stocks: list[dict] | Non
         if pack.get("price", {}).get("last") is None:  # one stock without a price must not stop the rest
             log.append(f"{tk}: no latest price, skipped")
             continue
+        if kronos_for is not None:
+            try:
+                fc = kronos_for(tk)
+            except Exception as e:
+                fc = None
+                log.append(f"{tk}: kronos failed ({type(e).__name__})")
+            if fc:
+                for h, g in fc.items():  # recorded and scored as its own forecaster
+                    record(db, ticker=tk, source="kronos", horizon=h, start_price=pack["price"]["last"], est=g,
+                           made=today, baseline=baseline_for(pack, h), raw=g)
+                pack = {**pack, "kronos_forecast": kronos_view(fc, pack, kronos_record(db))}
         lessons = active_lessons(db, tk, stock.get("sector"))
         slim = {k: v for k, v in pack.items() if k != "how_to_answer"}
         prompt = PRACTICE.format(name=stock.get("name", tk), ticker=tk, guard=GUARD, lessons=lesson_text(lessons),
@@ -443,6 +479,12 @@ def report(db) -> str:
         lines.append(f"  {b}: {s['n']} scored; direction right {s['direction_right']}; inside the 80% range "
                      f"{s['inside_range']:.0%}; typical error {s['mean_error_pct']:.1f} points; beat the plain "
                      f"baseline {s['beat_baseline']}; corrections {'on' if c.get('active') else 'not yet'}")
+    for b in ("short", "month"):
+        k = stats(_scored(db, b, source="kronos"))
+        if k:
+            lines.append(f"  kronos {b}: {k['n']} scored; direction right {k['direction_right']}; inside its range "
+                         f"{k['inside_range']:.0%}; typical error {k['mean_error_pct']:.1f} points; beat the plain "
+                         f"baseline {k['beat_baseline']}")
     pending = db.execute("SELECT COUNT(*) FROM predictions WHERE scored IS NULL").fetchone()[0]
     lines.append(f"  waiting to be scored: {pending}")
     lines.append("Active lessons:")
@@ -490,7 +532,14 @@ def main(argv: list[str]) -> int:
                 stocks = cfg["stocks"]
                 if len(argv) > 1 and argv[1].isdigit():  # a random sample instead of all
                     stocks = random.sample(stocks, min(int(argv[1]), len(stocks)))
-                practice(db, cfg, asker, lambda tk: outlook.build(tk, cfg), log, stocks)
+                kronos_for = None
+                if cfg.get("kronos", True):
+                    import yfinance as yf
+
+                    import kronos_fc
+                    fc = kronos_fc.Forecaster()
+                    kronos_for = lambda tk: fc.forecast(yf.Ticker(tk).history(period="2y", auto_adjust=True))  # noqa: E731
+                practice(db, cfg, asker, lambda tk: outlook.build(tk, cfg), log, stocks, kronos_for=kronos_for)
             elif cmd == "reflect":
                 reflect(db, asker, log)
             else:

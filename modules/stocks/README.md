@@ -48,7 +48,7 @@ It also searches the web for the last few days' news. A full answer takes a few 
 Install once:
 1. `install.ps1` copies the plugin to `~/.hermes/plugins/assistant-stocks`.
 2. In `~/.hermes/config.yaml`, add `assistant-stocks` under `plugins: enabled`, and `stocks` under `platform_toolsets: api_server`.
-3. Restart the Hermes gateway so it loads the tool.
+3. Restart the gateway: `systemctl --user restart the Hermes gateway service`.
 
 ## Live prices and quick answers (`live.py`, `outlook.py --quick`)
 
@@ -72,6 +72,23 @@ systemctl --user status assistant-stocks-live       # is the feed running
 cat ~/.assistant/stocks/live.json                   # the latest prices
 .venv/bin/python outlook.py --quick UNH        # what the quick answer sees
 ```
+
+## Run watch (`runwatch.py`, weekdays 21:50 UK)
+
+For long-term holding. Each weekday after the US close it ranks the S&P 500, the FTSE 100 and the watchlist by 12-month strength and alerts when:
+- a watchlist stock **becomes a momentum leader** (top 30%, above its 200-day average, market in an uptrend), the one signal that beat the market over months in tests;
+- a watchlist stock **stops being one** (a note, not a sell signal: in tests that alone did not predict further falls);
+- analysts turn sharply negative on a watchlist stock (a wave of downgrades and target cuts);
+- a stock **outside the watchlist** newly becomes a leader and the agent, after reviewing it with news and fundamentals, finds it worth considering (at most 3 reviewed a night, each at most once in 8 weeks).
+
+Bull alerts include a **buy plan**: the best buy price (the dip level that tested best, or "buy now" when waiting tested worse), the buy zone, how often the price dipped that far within 2 months, what waiting returned against buying at once, a don't-chase price and the 200-day average where the trend fails. Ask "what price should I buy UNH at?" and the agent answers from the same plan. The agent's 3-, 6- and 12-month views are scored like every forecast (`longview`). `.venv/bin/python runwatch.py backtest` re-measures the quoted numbers (done automatically every 35 days, `runwatch_stats.json`).
+
+## Headline tone, GDELT and Kronos (`tone.py`, `news.from_gdelt`, `kronos_fc.py`)
+
+Only the pieces needed are taken from three open projects:
+- **FinBERT headline tone:** an 8-bit copy of ProsusAI/finbert scores each verified story's headline on the processor before the agent sees it. A clearly neutral headline with none of the price-moving words is set aside without an agent review; the rest are reviewed strongest first. Off with `headline_tone: false`.
+- **GDELT:** recent articles about the company from GDELT's global news index, kept only from trusted or the company's own sites. At most one request every 8 s; after a refusal it waits 3 hours (`gdelt.json`). Off with `gdelt: false`.
+- **Kronos:** in the nightly practice, the small Kronos model forecasts 3, 5 and 21 days (it was tested on weekly candles for 3-12 months and did worse than chance, so it is not used for the long view) from the last 128 daily candles (12 sampled paths). Its forecasts are scored as their own record (`learn.py report` shows a `kronos` line) and never mix into the agent's corrections. The agent sees them with that record and ignores any horizon outside the stock's usual range. Off with `kronos: false`.
 
 ## Self-teaching (`learn.py`)
 

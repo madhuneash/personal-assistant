@@ -25,6 +25,7 @@ import yaml
 import drivers
 import learn
 import live as live_feed
+import tone as tone_mod
 import memory
 import news as news_mod
 import review
@@ -99,13 +100,19 @@ def tech_line(a: dict) -> str:
 
 # ---------- news ----------
 
-def fetch_news(client, stock: dict, cfg: dict) -> list[news_mod.Item]:
-    return (news_mod.from_feeds(client, stock, cfg) + news_mod.from_searx(client, SEARX, stock, cfg)
-            + news_mod.from_sec(client, stock, cfg))
+def fetch_news(client, stock: dict, cfg: dict, gdelt=None) -> list[news_mod.Item]:
+    items = (news_mod.from_feeds(client, stock, cfg) + news_mod.from_searx(client, SEARX, stock, cfg)
+             + news_mod.from_sec(client, stock, cfg))
+    if gdelt is not None:
+        items += news_mod.from_gdelt(client, stock, cfg, gdelt)
+    return items
 
 
-def sort_news(stock, cfg, state, fresh, now_ts):
-    """Split stories into candidates (verified, not handled before); park the rest as pending."""
+def sort_news(stock, cfg, state, fresh, now_ts, tone=None, log=None):
+    """Split stories into candidates (verified, not handled before); park the rest as pending.
+
+    With `tone` (FinBERT headline scores), clearly plain headlines are set aside without an agent review and the
+    rest go strongest first, so the per-run cap keeps the stories most likely to move the price."""
     handled = state.setdefault("handled", {})
     pending = state.setdefault("pending", {})
     keep_s = float(cfg.get("pending_hours", 48)) * 3600
@@ -124,6 +131,20 @@ def sort_news(stock, cfg, state, fresh, now_ts):
             continue
         (candidates if news_mod.verified(group) else waiting).append(group)
     candidates.sort(key=lambda g: max(i.published or i.seen_at for i in g), reverse=True)
+    if tone is not None and candidates:
+        scores = tone.score([g[0].title for g in candidates])
+        if scores:
+            kept = []
+            for g, s in zip(candidates, scores):
+                if tone_mod.plain(g[0].title, s):
+                    for i in g:
+                        handled[i.url] = now_ts
+                    if log is not None:
+                        log.append(f"{stock['ticker']}:   set aside (plain headline): {g[0].title[:90]}")
+                else:
+                    kept.append((tone_mod.strength(s), g))
+            kept.sort(key=lambda x: x[0], reverse=True)  # stable: equal strength keeps newest first
+            candidates = [g for _, g in kept]
     extra = candidates[int(cfg.get("max_items_per_stock", 3)):]
     candidates = candidates[: int(cfg.get("max_items_per_stock", 3))]
     pending[stock["ticker"]] = [i.to_dict() for g in waiting + extra for i in g]
@@ -184,7 +205,8 @@ def remember_and_assess(db, stock, confirmed, reviewed, assessor, tech, log, ext
 
 
 def run_once(cfg: dict, state: dict, *, prices_for, news_for, reviewer, now: datetime | None = None,
-             db=None, assessor=None, drivers_for=None, live_alerted: dict | None = None) -> tuple[list, list]:
+             db=None, assessor=None, drivers_for=None, live_alerted: dict | None = None,
+             tone=None) -> tuple[list, list]:
     """Returns (inbox entries, log lines). Everything that touches the network is injected, for tests."""
     now = now or datetime.now(timezone.utc)
     now_ts = now.timestamp()
@@ -214,7 +236,7 @@ def run_once(cfg: dict, state: dict, *, prices_for, news_for, reviewer, now: dat
             log.append(f"{tk}: prices failed ({type(e).__name__}: {e})")
 
         fresh = news_for(stock) if stock.get("news", True) else []  # ETFs: chart only
-        candidates = sort_news(stock, cfg, state, fresh, now_ts)
+        candidates = sort_news(stock, cfg, state, fresh, now_ts, tone=tone, log=log)
         confirmed, reviewed = [], []
         extra = {}
         if drivers_for is not None and stock.get("news", True):
@@ -544,10 +566,12 @@ def main(argv: list[str]) -> int:
                          search_ok=lambda: search_works(client))
                 print(f"assistant-stocks backfill: done in {time.time() - started:.0f} s")
                 return 0
+            gdelt = news_mod.GdeltGate(HOME / "gdelt.json")
             entries, log = run_once(
                 cfg, state,
                 prices_for=fetch_prices,
-                news_for=lambda stock: fetch_news(client, stock, cfg),
+                news_for=lambda stock: fetch_news(client, stock, cfg, gdelt),
+                tone=tone_mod.Tone() if cfg.get("headline_tone", True) else None,
                 reviewer=lambda stock, stories, tech: review.review(client, stock, stories, tech),
                 db=db, assessor=lambda stock, items, tech, extra: review.assess(client, stock, items, tech, extra),
                 live_alerted=live_feed.read_live().get("alerted", {}),
