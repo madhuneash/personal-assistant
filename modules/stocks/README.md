@@ -178,6 +178,33 @@ Backfill takes the largest 2-day moves against the benchmark over 5 years and as
 
 Quiet hours stay quiet: a story, a pattern on a given candle, or a big move is sent only once.
 
+## Fund-manager check, sell plan and time frames
+
+Every stock answer (quick or full) also carries:
+
+- `fund_check` (`fundcheck.py`): debt, cash, net debt to EBITDA, interest cover, free cash flow, cash runway,
+  share dilution, Altman Z and Piotroski F, a health grade with red and amber flags, valuation against
+  same-sector peers, a suggested verdict (buy, wait, look elsewhere) and healthy same-sector momentum leaders as
+  alternatives. Cached for 12 hours in `~/.assistant/stocks/fundcheck/`. Standard screens, not backtested here.
+- `sell_plan` (`sellplan.py`): the next resistance levels and support below, how often this stock reached each
+  within 1 and 3 months, the holder's gain at each (pass `entry_price`), and stop levels.
+- `multi_time_frame` (`timeframes.py`): weekly, monthly and yearly trend, RSI, patterns completed and forming,
+  return against the market and sector, and counted odds in the same trend state.
+
+```
+.venv/bin/python outlook.py --quick --entry 250 MCD
+```
+
+Official accounts (`filings.py`): SEC company facts for US filers (about 15 years) and ESEF annual reports in
+filings.xbrl.org for European and UK filers (set `lei:` on the stock, else it is looked up in GLEIF by name).
+Cached in `~/.assistant/stocks/filings/`. `filings.py backtest` grades S&P 500 companies since 2010 on SEC data and
+writes `health_stats.json`; the result: the health grade marks crash risk, not future returns.
+
+```
+.venv/bin/python filings.py MCD
+.venv/bin/python filings.py backtest
+```
+
 ## Install / update
 
 From Windows, in the repo folder:

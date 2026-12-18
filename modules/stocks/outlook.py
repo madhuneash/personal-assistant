@@ -33,7 +33,10 @@ GUIDE = (
     "results date), and for months ahead valuation and analyst targets. For the owner's long-term questions use "
     "run_watch (momentum leader status, its tested edge, and the buy plan); when they ask what price to buy at, "
     "give run_watch.buy_plan's best price, buy zone, dip odds and where the trend fails, and say waiting can miss "
-    "a run that never dips. Give the 3-5 reasons that matter most, "
+    "a run that never dips. The buy plan's numbers were tested on momentum leaders: when momentum_leader is false "
+    "or unknown, say the stock is not a tested buy signal now, and give the plan's levels as levels to watch, not "
+    "as a tested best price. When buy_plan.downtrend is true there is no tested buy price: say so, and give "
+    "levels_to_watch and what_the_tests_say. Never refuse a buy-price question: answer it from this evidence. Give the 3-5 reasons that matter most, "
     "each naming its number from the evidence, and say what would prove the call wrong. Search the web for the "
     "last few days' news if events look thin. Horizon stats overlap: with few separate_periods (under about 10) treat them as weak. Be honest: short-term calls are close to a coin toss unless the "
     "evidence lines up, so never claim more than about 70% for any direction, and say when the evidence is mixed. "
@@ -145,8 +148,43 @@ QUICK_GUIDE = (
     "(moved_since_pct), and news_since. If the price has already moved a large part of the range, or news_since "
     "holds something material, adjust the call and say why; otherwise keep it and say nothing material has "
     "changed. Do not search the web unless news_since is material and unexplained. Only if the owner asks about a "
-    "horizon beyond 1 month, or explicitly asks for a detailed analysis, call stock_outlook again with mode full. Never claim more "
+    "horizon beyond 1 month, or explicitly asks for a detailed analysis, call stock_outlook again with mode full. "
+    "When the owner asks what price to buy at, or the best price in the near future, answer from run_watch.buy_plan "
+    "(best price, buy zone, how often a dip to the wait-for price came within 2 months, the price not to chase "
+    "above, and where the uptrend fails) together with the low end of last_night_forecasts' 1-week and 1-month "
+    "price_range as the likely near-term dips. The plan's tested best price applies to momentum leaders: when "
+    "run_watch.momentum_leader is false or unknown, say so and give the levels as levels to watch; when "
+    "buy_plan.downtrend is true there is no tested buy price: say so, and give levels_to_watch, "
+    "what_the_tests_say and the near-term dips. Never refuse a "
+    "buy-price question: answer it from this evidence. Never claim more "
     "than about 70% for any direction. End with: analysis, not financial advice.")
+BUY_SELL = (
+    " TIME FRAMES: for direction over weeks, months or a year, read multi_time_frame: each time frame's trend, "
+    "RSI, patterns completed (count one only if passes_tests on that time frame), patterns still forming (say they "
+    "can change before the bar closes), its return against the market and its sector, and its counted odds (how "
+    "often this stock was up, and beat the market, in the same trend state). Say whether the time frames agree "
+    "(summary.agreement); when they conflict, the longer time frame matters more for a long-term holder. Combine "
+    "this with the news and the company check, and keep chances honest."
+    " BUY QUESTIONS (what to buy, at what price, is it worth buying): answer as a fund manager. First the company: "
+    "fund_check.screen (health strong, fair, weak or distressed, with its red and amber flags and strengths) and "
+    "fund_check.figures (debt, cash, net debt to EBITDA, interest cover, free cash flow, cash runway, share dilution, "
+    "Altman Z'', Piotroski F) and fund_check.official_accounts (the official yearly filings: say whether debt, "
+    "free cash flow and the share count are getting better or worse over the years), then valuation against fund_check.vs_sector_peers. Then give a verdict: buy, wait, or "
+    "look elsewhere. Start from fund_check.suggested_verdict and explain it; you may differ only with a stated "
+    "reason from the evidence. For buy, give run_watch.buy_plan's price levels; for wait, the levels to watch and "
+    "what would change the verdict; for look elsewhere, name fund_check.alternatives_same_sector with one line each "
+    "on why they look healthier. Use fund_check.tested: how companies with this health grade, Z'' zone and F band "
+    "did against the market over the next 12 months, and how often they fell 40% or more, in the S&P 500 since 2010, "
+    "and its lesson: the grade is a risk filter (more crashes), not a return forecast; say that plainly. If it says "
+    "not backtested, say so. "
+    "SELL QUESTIONS (I hold it, when to sell, what is the next resistance, what price to sell at; pass entry_price "
+    "when the owner says what they paid): use sell_plan. Give the next resistance levels with how often this "
+    "stock's own prices reached each within 1 and 3 months and the owner's gain there, and suggest a sell price: "
+    "for taking profit, the nearest resistance it reached often enough (about half the time or more within 3 "
+    "months); for a higher target, the next one with its lower odds. Give the stop levels (support below, the "
+    "trailing stop, the 200-day average for long-term holders) and sell_plan.long_term_note. Check fund_check "
+    "too: weak or distressed health, or news that breaks the reason to own it, is a stronger reason to sell than "
+    "a chart level. Never refuse a buy or sell question: answer it from this evidence.")
 MAX_AGE_DAYS = 4  # a forecast older than this is not used for a quick answer
 
 
@@ -189,11 +227,11 @@ def quick(query: str, cfg: dict | None, db, today: date | None = None, live: dic
         "news_since": news,
         "your_forecast_record": learn.record_text(learn.corrections(db)),
         "lessons_from_past_misses": [x["text"] for x in learn.active_lessons(db, tk, stock.get("sector"))],
-        "how_to_answer": QUICK_GUIDE,
+        "how_to_answer": QUICK_GUIDE + BUY_SELL,
     }
 
 
-def build(query: str, cfg: dict | None = None, today: date | None = None) -> dict:
+def build(query: str, cfg: dict | None = None, today: date | None = None, entry: float | None = None) -> dict:
     from datetime import datetime, timezone
 
     from run import analyse, benchmark, fetch_prices
@@ -251,10 +289,8 @@ def build(query: str, cfg: dict | None = None, today: date | None = None) -> dic
                                         "corrections": {b: {k: v for k, v in c.items() if k != "stats"}
                                                         for b, c in corr.items()}}
         pack["lessons_from_past_misses"] = learn.active_lessons(db, tk, stock.get("sector"))
-    rw = run_watch(tk, prices["daily_all"])
-    if rw:
-        pack["run_watch"] = rw
-    pack["how_to_answer"] = GUIDE
+    add_plans(pack, tk, prices["daily_all"], entry, sector_symbol=benchmark(stock), cfg=cfg, stock=stock)
+    pack["how_to_answer"] = GUIDE + BUY_SELL
     return pack
 
 
@@ -262,20 +298,64 @@ def run_watch(tk: str, daily) -> dict | None:
     """The nightly run watch's reading (momentum leader or not) and today's buy plan, for long-term questions."""
     import runwatch
     state = runwatch.load_json(runwatch.HOME / "runwatch_state.json", {})
-    if tk not in state.get("status", {}):
-        return None
+    leader = state.get("status", {}).get(tk)  # None until the nightly run watch has measured this stock
     stats = runwatch.load_json(runwatch.HOME / "runwatch_stats.json", None)
     try:
         plan = runwatch.entry_plan(daily, stats, tk)
     except Exception:
         plan = None
     p = (stats or {}).get("pooled") or {}
-    return {"momentum_leader": state["status"][tk],
+    if plan is None:
+        return None
+    return {"momentum_leader": leader if leader is not None else "unknown (not measured by the nightly scan yet)",
             "what_that_means": "top 30% of the S&P 500 and FTSE 100 by 12-month strength, above its 200-day average, "
                                "market in an uptrend; the one signal that beat the market over months in tests",
             "tested": {"after_becoming_a_leader_12m_excess_pct": p.get("ex252_mean"),
                        "any_stock_12m_excess_pct": p.get("any_day_ex252_mean")},
             "buy_plan": plan}
+
+
+def add_plans(pack: dict, tk: str, daily, entry: float | None = None, checker=None, sector_symbol: str | None = None,
+              frames=None, cfg: dict | None = None, stock: dict | None = None) -> dict:
+    """The buy plan (run watch), the fund-manager check, the sell plan and the weekly, monthly and yearly chart
+    read, added to an answer pack."""
+    import fundcheck
+    import sellplan
+    import timeframes
+    try:
+        pack["multi_time_frame"] = (frames or timeframes.view)(tk, sector_symbol)
+    except Exception as e:
+        pack["multi_time_frame"] = {"error": f"weekly and monthly prices unavailable ({type(e).__name__})"}
+    if daily is None or len(daily) < 200:
+        return pack
+    try:
+        pack["run_watch"] = run_watch(tk, daily)
+    except Exception:
+        pack["run_watch"] = None
+    rw = pack.get("run_watch") or {}
+    plan = rw.get("buy_plan") or {}
+    leader = rw.get("momentum_leader") if isinstance(rw.get("momentum_leader"), bool) else None
+    try:
+        pack["fund_check"] = (checker or fundcheck.check)(tk, leader=leader, downtrend=bool(plan.get("downtrend")),
+                                                          extended=bool(plan.get("extended")), cfg=cfg, stock=stock)
+    except Exception as e:
+        pack["fund_check"] = {"error": f"company accounts unavailable ({type(e).__name__})"}
+    f = pack.get("fundamentals") or {}
+    targets = {"analysts' average target": f.get("analyst_target_mean"), "analysts' highest target": f.get("analyst_target_high")}
+    try:
+        pack["sell_plan"] = sellplan.plan(daily, entry, targets)
+    except Exception:
+        pack["sell_plan"] = None
+    return pack
+
+
+def daily_for(tk: str):
+    """Five years of daily prices for a quick answer's plans (about half a second)."""
+    try:
+        import yfinance as yf
+        return yf.Ticker(tk).history(period="5y", auto_adjust=True)
+    except Exception:
+        return None
 
 
 def main(argv: list[str]) -> int:
@@ -285,8 +365,15 @@ def main(argv: list[str]) -> int:
     warnings.filterwarnings("ignore")
     fast = bool(argv) and argv[0] == "--quick"
     argv = argv[1:] if fast else argv
+    entry = None
+    if len(argv) >= 2 and argv[0] == "--entry":
+        try:
+            entry = float(argv[1]) if float(argv[1]) > 0 else None
+        except ValueError:
+            entry = None
+        argv = argv[2:]
     if not argv:
-        print(json.dumps({"error": "usage: outlook.py [--quick] TICKER-or-NAME"}))
+        print(json.dumps({"error": "usage: outlook.py [--quick] [--entry PRICE] TICKER-or-NAME"}))
         return 2
     try:
         cfg = yaml.safe_load((HOME / "watchlist.yaml").read_text(encoding="utf-8"))
@@ -296,9 +383,18 @@ def main(argv: list[str]) -> int:
     if fast and (HOME / "memory.db").exists():
         pack = quick(" ".join(argv), cfg, memory.connect(HOME / "memory.db"))
     if pack is None:
-        pack = build(" ".join(argv), cfg)
+        pack = build(" ".join(argv), cfg, entry=entry)
         if fast and "error" not in pack:
             pack["mode"] = "full (no forecast from the last few nights for this stock)"
+    elif "error" not in pack:
+        tk = pack["stock"]["ticker"]
+        try:
+            pack["fundamentals"] = fundamentals(tk)
+        except Exception:
+            pass
+        from run import benchmark
+        stock = resolve(tk, cfg)
+        add_plans(pack, tk, daily_for(tk), entry, sector_symbol=benchmark(stock), cfg=cfg, stock=stock)
     print(json.dumps(pack, ensure_ascii=False, default=str))
     return 0
 

@@ -159,6 +159,20 @@ def entry_plan(daily: pd.DataFrame, stats: dict | None = None, ticker: str | Non
     c, h, lo = d["close"], d["high"], d["low"]
     last, sma50, sma200 = float(c.iloc[-1]), float(c.rolling(50).mean().iloc[-1]), float(c.rolling(200).mean().iloc[-1])
     a = float(atr(h, lo, c).iloc[-1])
+    if last < sma200:  # the tested buy signal needs an uptrend: no best price in a downtrend, only levels to watch
+        return {
+            "price": round(last, 2), "best_price": None, "downtrend": True,
+            "best_price_rule": "no buy signal: below its 200-day average (downtrend)",
+            "pct_below_200d": round((last / sma200 - 1) * 100, 1),
+            "pct_above_50d": round((last / sma50 - 1) * 100, 1),
+            "levels_to_watch": {"recent_low_3m": round(float(lo.iloc[-63:].min()), 2),
+                                "first_sign_of_recovery_50d": round(sma50, 2),
+                                "uptrend_back_200d": round(sma200, 2)},
+            "low_52w": round(float(lo.iloc[-252:].min()), 2), "atr20": round(a, 2),
+            "what_the_tests_say": "the tested buy signal is a stock becoming a momentum leader, which needs it back "
+                                  "above its 200-day average; buying a falling stock early was not tested to beat "
+                                  "waiting for that",
+        }
     lv = levels_at(last, sma50, a)
     pick = best_level(stats)
     best = last if pick == "now" else lv[pick]
@@ -195,6 +209,15 @@ def entry_plan(daily: pd.DataFrame, stats: dict | None = None, ticker: str | Non
 
 def plan_lines(plan: dict, currency: str = "") -> list[str]:
     cur = currency
+    if plan.get("downtrend"):
+        w = plan["levels_to_watch"]
+        return [f"No tested buy price now: {cur}{plan['price']} is {plan['pct_below_200d']:+.0f}% from its 200-day "
+                f"average, a downtrend",
+                f"Levels to watch: recent low {cur}{w['recent_low_3m']} (3 months), the 50-day average "
+                f"{cur}{w['first_sign_of_recovery_50d']} (first sign of recovery), the 200-day average "
+                f"{cur}{w['uptrend_back_200d']} (uptrend back)",
+                "The tested buy signal comes when it becomes a momentum leader again, which needs it back above "
+                "its 200-day average"]
     out = [f"Best buy price: {cur}{plan['best_price']} ({plan['best_price_rule']}); buy zone {cur}{plan['buy_zone'][0]} "
            f"to {cur}{plan['buy_zone'][1]}"]
     if plan.get("dip_odds") is not None:
@@ -294,7 +317,8 @@ def changes(today: dict[str, dict], state: dict, watch: set[str], now: float) ->
             events.append(("became_leader" if r["leader"] else "lost_leader", t))
         elif r["leader"] and now - sent.get(t, 0) > SCAN_QUIET_DAYS * 86400:
             events.append(("candidate", t))
-    return events, {**state, "status": status, "scan_sent": sent}
+    rank = {t: r.get("rank") for t, r in today.items()}  # for same-sector alternatives in the fund-manager check
+    return events, {**state, "status": status, "scan_sent": sent, "rank": rank}
 
 
 REVIEW = """Run watch review for {name} ({ticker}), for a LONG-TERM investor (holds for months or years). {guard}

@@ -101,3 +101,48 @@ def test_quick_answer_uses_last_nights_forecasts_and_the_live_price(tmp_path):
     assert outlook.quick("UNH", cfg, db, today=date(2026, 12, 21)) is None  # too old: full answer instead
     stale = {"prices": {"UNH": {**live["prices"]["UNH"], "received": time.time() - 3600}}}
     assert isinstance(outlook.quick("UNH", cfg, db, today=date(2026, 12, 16), live=stale)["price_now"], str)
+
+
+def test_buy_plan_is_given_before_the_nightly_scan_has_measured_the_stock(tmp_path, monkeypatch):
+    import runwatch
+    monkeypatch.setattr(runwatch, "HOME", tmp_path)  # no runwatch_state.json yet
+    idx = pd.bdate_range("2024-01-01", periods=300)
+    c = pd.Series(np.linspace(50, 80, 300), index=idx)
+    daily = pd.DataFrame({"Open": c, "High": c * 1.01, "Low": c * 0.99, "Close": c, "Volume": 1e6})
+    rw = outlook.run_watch("IREN", daily)
+    assert rw["momentum_leader"].startswith("unknown")
+    plan = rw["buy_plan"]
+    assert plan["best_price"] > 0 and plan["trend_fails_below"] < plan["price"]
+    assert "Never refuse a buy-price question" in outlook.QUICK_GUIDE and "Never refuse" in outlook.GUIDE
+
+
+def test_add_plans_adds_the_company_check_sell_plan_and_time_frames(tmp_path, monkeypatch):
+    import runwatch
+    monkeypatch.setattr(runwatch, "HOME", tmp_path)
+    idx = pd.bdate_range("2022-01-03", periods=600)
+    c = pd.Series(100 + 10 * np.sin(np.arange(600) / 30) + np.arange(600) * 0.05, index=idx)
+    daily = pd.DataFrame({"Open": c, "High": c + 1, "Low": c - 1, "Close": c, "Volume": 1e6})
+    seen = {}
+
+    def checker(tk, **kw):
+        seen.update(kw)
+        return {"screen": {"health": "fair"}}
+    pack = outlook.add_plans({"fundamentals": {"analyst_target_mean": 200}}, "MCD", daily, entry=90.0,
+                             checker=checker, sector_symbol="XLY", frames=lambda tk, sec: {"sector_benchmark": sec})
+    assert pack["fund_check"]["screen"]["health"] == "fair" and seen["leader"] is None
+    assert pack["sell_plan"]["your_entry"] == 90.0 and pack["multi_time_frame"]["sector_benchmark"] == "XLY"
+    assert any(r["kind"] == "analysts' average target" for r in pack["sell_plan"]["resistance_above"])
+
+
+def test_plugin_passes_the_entry_price():
+    plug = plugin()
+    calls = []
+
+    class P:
+        returncode, stdout, stderr = 0, '{"ok": 1}', ""
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        return P()
+    plug.handle({"stock": "MCD", "entry_price": 250.5}, run=run)
+    assert calls[0][-3:] == ["--entry", "250.5", "MCD"]

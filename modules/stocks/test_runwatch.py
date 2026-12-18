@@ -145,3 +145,14 @@ def test_parse_review_rejects_bad_replies_and_bad_views():
         {"horizon": 252, "expected_move_pct": 30, "low_pct": -5, "high_pct": 20},  # expected outside its range
         {"horizon": 10, "expected_move_pct": 1, "low_pct": -1, "high_pct": 2}]}))
     assert got["verdict"] == "watch only" and got["views"] == [] and got["confidence"] == "low"
+
+
+def test_entry_plan_gives_levels_to_watch_in_a_downtrend():
+    idx = pd.bdate_range("2024-01-01", periods=300)
+    c = pd.Series(np.linspace(70, 13, 300), index=idx)
+    d = pd.DataFrame({"Open": c, "High": c * 1.01, "Low": c * 0.99, "Close": c, "Volume": 1e6})
+    plan = runwatch.entry_plan(d, None, "IREN")
+    assert plan["downtrend"] and plan["best_price"] is None
+    w = plan["levels_to_watch"]
+    assert w["recent_low_3m"] < plan["price"] < w["first_sign_of_recovery_50d"] < w["uptrend_back_200d"]
+    assert runwatch.plan_lines(plan, "$")[0].startswith("No tested buy price now")
