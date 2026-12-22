@@ -9,6 +9,7 @@ from filings, exchanges, options and broker data, so each reason it gives can po
 from __future__ import annotations
 
 import json
+import os
 import math
 import sys
 from datetime import date
@@ -20,7 +21,7 @@ import drivers
 import memory
 import ta
 
-HOME = Path.home() / ".assistant" / "stocks"
+HOME = Path(os.environ.get("ASSISTANT_STOCKS_HOME", Path.home() / ".assistant" / "stocks"))
 HORIZONS = {"2 days": 2, "3 days": 3, "1 week": 5, "1 month": 21, "2 months": 42, "3 months": 63,
             "6 months": 126, "1 year": 252}
 
@@ -169,7 +170,8 @@ BUY_SELL = (
     "fund_check.screen (health strong, fair, weak or distressed, with its red and amber flags and strengths) and "
     "fund_check.figures (debt, cash, net debt to EBITDA, interest cover, free cash flow, cash runway, share dilution, "
     "Altman Z'', Piotroski F) and fund_check.official_accounts (the official yearly filings: say whether debt, "
-    "free cash flow and the share count are getting better or worse over the years), then valuation against fund_check.vs_sector_peers. Then give a verdict: buy, wait, or "
+    "free cash flow and the share count are getting better or worse over the years), fund_check.gross_profitability "
+    "(the one quality measure that beat the market in tests: say whether the stock is in the top 30%), then valuation against fund_check.vs_sector_peers. Then give a verdict: buy, wait, or "
     "look elsewhere. Start from fund_check.suggested_verdict and explain it; you may differ only with a stated "
     "reason from the evidence. For buy, give run_watch.buy_plan's price levels; for wait, the levels to watch and "
     "what would change the verdict; for look elsewhere, name fund_check.alternatives_same_sector with one line each "
@@ -184,8 +186,33 @@ BUY_SELL = (
     "months); for a higher target, the next one with its lower odds. Give the stop levels (support below, the "
     "trailing stop, the 200-day average for long-term holders) and sell_plan.long_term_note. Check fund_check "
     "too: weak or distressed health, or news that breaks the reason to own it, is a stronger reason to sell than "
-    "a chart level. Never refuse a buy or sell question: answer it from this evidence.")
+    "a chart level. "
+    "1% QUESTIONS (will it rise 1% this week, best price to buy for a 1% sell order, which stock is likeliest to "
+    "gain 1%): use one_percent: the model's odds of trading 1% above the next open within 5 trading days, whether "
+    "that reaches tonight's self-tuned signal level (or is held back by its live record), live_record (how its live predictions really did), the buy (next open) and the sell order (1% above the fill), the gain after "
+    "costs, and tested_at_signal_level_or_above (how often +1% came within 5 days, 1 month and 3 months in the unseen test "
+    "period, and the typical and worst dips while waiting; it describes signals at the signal level, so below it say "
+    "the stock is not a signal now and give tested_any_day as the plain base rate). Give odds, never certainty. "
+    "Never refuse a buy or sell question: answer it from this evidence.")
 MAX_AGE_DAYS = 4  # a forecast older than this is not used for a quick answer
+
+
+def one_percent(tk: str, daily, cfg: dict | None = None):
+    try:
+        import onepct
+        import pandas as pd
+        import yfinance as yf
+        spy = yf.download("SPY", period="2y", interval="1d", auto_adjust=True, progress=False)
+        if isinstance(spy.columns, pd.MultiIndex):
+            spy.columns = spy.columns.get_level_values(0)
+        import memory
+        import runwatch
+        db = memory.connect(HOME / "memory.db")
+        onepct.setup(db)
+        health = (runwatch.load_json(HOME / "runwatch_state.json", {}).get("health") or {}).get(tk)
+        return onepct.view(onepct.load(), tk, daily, spy["Close"], cfg, db=db, health=health)
+    except Exception as e:
+        return f"unavailable ({type(e).__name__})"
 
 
 def live_price(tk: str, live: dict | None = None) -> dict | None:
@@ -249,7 +276,9 @@ def build(query: str, cfg: dict | None = None, today: date | None = None, entry:
     moves = {f"{k}_pct": _r((close.iloc[-1] / close.iloc[-1 - n] - 1) * 100, 1)
              for k, n in (("1d", 1), ("3d", 3), ("1w", 5), ("1m", 21), ("3m", 63), ("1y", 252)) if len(close) > n}
     signals = [{"pattern": s["pattern"], "timeframe": s["timeframe"],
-                "direction": "up" if s["direction"] > 0 else "down", "worked_pct": round(s["hit_rate"] * 100),
+                "direction": "up" if s["direction"] > 0 else "down",
+                # a pattern this stock has never completed before has no track record yet
+                "worked_pct": None if s["hit_rate"] is None else round(s["hit_rate"] * 100),
                 "chance_pct": round(s["base_rate"] * 100), "times": s["n"], "luck_p": s.get("p"),
                 "bars_ahead": s["horizon_bars"], "passes_tests": ta.useful(s)}
                for s in a["signals"]]
@@ -328,6 +357,8 @@ def add_plans(pack: dict, tk: str, daily, entry: float | None = None, checker=No
         pack["multi_time_frame"] = {"error": f"weekly and monthly prices unavailable ({type(e).__name__})"}
     if daily is None or len(daily) < 200:
         return pack
+    if checker is None:  # the real tool (tests pass a checker)
+        pack["one_percent"] = one_percent(tk, daily, cfg)
     try:
         pack["run_watch"] = run_watch(tk, daily)
     except Exception:

@@ -19,6 +19,7 @@ clear whether the agent adds anything at all.
 from __future__ import annotations
 
 import json
+import os
 import random
 import statistics
 import sys
@@ -26,7 +27,7 @@ import time
 from datetime import date, timedelta
 from pathlib import Path
 
-HOME = Path.home() / ".assistant" / "stocks"
+HOME = Path(os.environ.get("ASSISTANT_STOCKS_HOME", Path.home() / ".assistant" / "stocks"))
 HORIZONS = {3: "3 days", 5: "1 week", 21: "1 month"}
 MIN_SCORED = 15      # corrections start once this many forecasts of a horizon are scored
 WINDOW_DAYS = 180    # corrections use forecasts scored in the last six months
@@ -394,8 +395,11 @@ def kronos_record(db) -> dict:
     return {b: stats(_scored(db, b, source="kronos")) or "nothing scored yet" for b in ("short", "month")}
 
 
+START_LIMIT_S = 2500  # start no new stock after this: one answer may take 900 s and Hermes stops the job at 3600 s
+
+
 def practice(db, cfg: dict, asker, pack_for, log: list, stocks: list[dict] | None = None,
-             today: date | None = None, kronos_for=None) -> None:
+             today: date | None = None, kronos_for=None, out_of_time=None) -> None:
     from review import GUARD
     today = today or date.today()
     corr = corrections(db)
@@ -403,6 +407,9 @@ def practice(db, cfg: dict, asker, pack_for, log: list, stocks: list[dict] | Non
         tk = stock["ticker"]
         if db.execute("SELECT 1 FROM predictions WHERE ticker=? AND source='practice' AND made=?",
                       (tk, today.isoformat())).fetchone():
+            continue
+        if out_of_time and out_of_time():  # Hermes stops a job after an hour; the second run does the rest
+            log.append(f"{tk}: out of time, left for the next run")
             continue
         try:
             pack = pack_for(tk)
@@ -448,7 +455,12 @@ def practice(db, cfg: dict, asker, pack_for, log: list, stocks: list[dict] | Non
 def reflect(db, asker, log: list) -> None:
     from review import GUARD
     misses = worst_misses(db)
-    if len(misses) < 3:
+    try:
+        import onepct
+        one = onepct.misses_text(db)
+    except Exception:
+        one = ""
+    if len(misses) < 3 and one.count("[1%]") < 3:
         log.append(f"reflect: only {len(misses)} clear misses in the last 2 weeks; nothing to learn yet")
         return
     import memory
@@ -461,6 +473,10 @@ def reflect(db, asker, log: list) -> None:
             f"{m['actual']:+.1f}%. Plain baseline was {m['baseline'] if m['baseline'] is not None else '?'}%.\n"
             f"  why: {m['reasoning']}\n  evidence then: {m['features']}\n"
             + "".join(f"  news since: {r['event_date']} ({r['category']}) {r['summary'][:160]}\n" for r in news[:5]))
+    if one:
+        blocks.append("1% signals that failed (the chart model's odds of +1% within 5 trading days; it tunes its own "
+                      "level and held-back situations from these, so a lesson here is for how you explain and weigh "
+                      "1% odds in answers):\n" + one)
     prompt = REFLECT.format(guard=GUARD, lessons=lesson_text(active_lessons(db)),
                             record=record_text(corrections(db)), misses="\n".join(blocks))
     diagnosis, lessons = parse_reflect(asker("reflect", prompt))
@@ -492,6 +508,19 @@ def report(db) -> str:
     return "\n".join(lines)
 
 
+class PrintedLog(list):
+    """Prints each line as it comes, so a run that is stopped halfway still shows what it did."""
+
+    def append(self, line):
+        print(line, flush=True)
+        super().append(line)
+
+    def __iadd__(self, lines):
+        for line in lines:
+            self.append(line)
+        return self
+
+
 def main(argv: list[str]) -> int:
     import fcntl
     import warnings
@@ -517,7 +546,7 @@ def main(argv: list[str]) -> int:
         cfg = yaml.safe_load((HOME / "watchlist.yaml").read_text(encoding="utf-8"))
         db = memory.connect(HOME / "memory.db")
         setup(db)
-        log: list[str] = []
+        log = PrintedLog()
         if cmd == "report":
             print(report(db))
             return 0
@@ -539,13 +568,13 @@ def main(argv: list[str]) -> int:
                     import kronos_fc
                     fc = kronos_fc.Forecaster()
                     kronos_for = lambda tk: fc.forecast(yf.Ticker(tk).history(period="2y", auto_adjust=True))  # noqa: E731
-                practice(db, cfg, asker, lambda tk: outlook.build(tk, cfg), log, stocks, kronos_for=kronos_for)
+                practice(db, cfg, asker, lambda tk: outlook.build(tk, cfg), log, stocks, kronos_for=kronos_for,
+                         out_of_time=lambda: time.time() - started > START_LIMIT_S)
             elif cmd == "reflect":
                 reflect(db, asker, log)
             else:
                 print(f"unknown command {cmd}")
                 return 2
-        print("\n".join(log))
         print(f"assistant-stocks learn {cmd}: done in {time.time() - started:.0f} s")
     return 0
 

@@ -214,6 +214,8 @@ def run_once(cfg: dict, state: dict, *, prices_for, news_for, reviewer, now: dat
     rules = (int(cfg.get("min_pattern_samples", 8)), float(cfg.get("min_pattern_edge", 0.05)),
              float(cfg.get("max_pattern_p", 0.1)))
     sent_signals = state.setdefault("signals", {})
+    investor = cfg.get("alert_mode", "investor") == "investor"
+    leaders = leaders_now() if investor else set()
     big = state.setdefault("big_move", {})
     seen_data = state.setdefault("data_seen", {})
 
@@ -304,6 +306,11 @@ def run_once(cfg: dict, state: dict, *, prices_for, news_for, reviewer, now: dat
         else:
             s = new_signals[0]
             title = f"{s['pattern'].capitalize()} on the {s['timeframe']} chart"
+        if investor:  # a long-term investor hears only of down risks and buy openings, not moves or patterns
+            title = investor_title(confirmed, impacts, tk in leaders)
+            if title is None:
+                log.append(f"{tk}: no alert (investor mode: neither a down risk nor a buy opening)")
+                continue
         entries.append({
             "id": f"{int(now_ts)}-{uuid.uuid4().hex[:6]}",
             "time": now.isoformat(timespec="seconds"),
@@ -346,6 +353,29 @@ def save_json(path: Path, data) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
     os.replace(tmp, path)
+
+
+def leaders_now() -> set[str]:
+    """The watchlist stocks the nightly run watch rates as momentum leaders (the tested buy signal)."""
+    try:
+        status = json.loads((HOME / "runwatch_state.json").read_text(encoding="utf-8")).get("status", {})
+    except (FileNotFoundError, ValueError):
+        return set()
+    return {t for t, v in status.items() if v}
+
+
+def investor_title(confirmed: list[dict], impacts: list[int], leader: bool) -> str | None:
+    """Investor mode: confirmed news that points down is a down risk; good news counts only when the stock is
+    already a momentum leader (a buy opening). Moves and chart patterns alone send nothing."""
+    if not confirmed:
+        return None
+    summary = confirmed[0]["summary"]
+    runs = [(c.get("estimate") or {}).get("run") for c in confirmed]
+    if "bear" in runs or sum(impacts) < 0:
+        return f"Down risk: {summary}"
+    if leader and ("bull" in runs or sum(impacts) > 0):
+        return f"Buy opening: good news on a momentum leader: {summary}"
+    return None
 
 
 def append_inbox(entries: list[dict], path: Path | None = None) -> None:

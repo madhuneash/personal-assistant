@@ -178,6 +178,47 @@ Backfill takes the largest 2-day moves against the benchmark over 5 years and as
 
 Quiet hours stay quiet: a story, a pattern on a given candle, or a big move is sent only once.
 
+## What alerts you (investor mode)
+
+With `alert_mode: investor` (the default) you are told only about:
+
+- **Buy signal**: a watchlist stock becomes a momentum leader (nightly, 21:50 UK).
+- **Buy price reached**: a healthy watchlist leader trades at or below its tested dip price (live, at most once a
+  fortnight per stock).
+- **Buy opening**: confirmed good news on a stock that is already a leader (hourly).
+- **Buy idea**: a new leader from the S&P 500 and FTSE 100 scan that the agent finds worth considering.
+- **Down risk**: confirmed news pointing down, losing leader status, a wave of analyst downgrades, or the company
+  health grade turning weak or distressed.
+
+Price moves and chart patterns alone no longer alert. `alert_mode: trader` brings back 4-5% move and pattern
+alerts.
+
+## The 1% signal (weekdays 22:20 UK)
+
+For buying in an ISA, putting a sell order 1% higher and holding until it fills. A chart model gives each
+watchlist stock's odds of trading 1% above the next open within 5 trading days; at 90% or more you get one alert
+(at most once a week per stock) with the buy (next open), the sell order (1% above your fill), the gain after
+estimated costs and what signals this strong did on the year the model never saw (+1% within 5 days, 1 month,
+3 months, and the typical and worst dips while waiting). The model is fitted on S&P 500 and watchlist history up to a
+year ago and retrained monthly. Ask the assistant "will NVIDIA rise 1% this week?" for any stock's odds.
+
+Every Monday at 07:00 UK one message ranks all watchlist stocks by those odds, with the price to buy near, the sell
+order and which ones are signals (`onepct.py monday`; add `--dry` to print it without sending).
+
+It teaches itself: every night's odds for every watchlist stock are saved and marked a success (+1% within 5 trading
+days) or a failure. From the last year of live results it moves its alert level (at most 0.02 a night, 0.85-0.97)
+to keep live signals at `onepct_target` (default 90%) success, and holds back stocks or situations (falling market,
+below the 200-day average, very stretched, oversold, very volatile, weak company health) whose live record is
+clearly worse, until they recover. The monthly retrain moves its window forward, so it keeps learning from recent prices.
+Failed predictions also go to the Sunday reflection.
+
+```bash
+cd ~/.assistant/stocks/app && .venv/bin/python onepct.py report   # live record by odds band, tuning, every signal
+```
+
+Set your broker's costs in the watchlist (round trip, as a fraction): `isa_costs: {us: 0.003, uk: 0.005, france: 0.004}`;
+`onepct_min_prob` (default 0.9) sets the signal level; at 0.95 the current model fires almost only after market crashes.
+
 ## Fund-manager check, sell plan and time frames
 
 Every stock answer (quick or full) also carries:
@@ -204,6 +245,11 @@ writes `health_stats.json`; the result: the health grade marks crash risk, not f
 .venv/bin/python filings.py MCD
 .venv/bin/python filings.py backtest
 ```
+
+Signal research (`research.py`): backtests candidate signals against the momentum-leader rule on S&P 500 stocks
+since 2010 and keeps only those better in both halves of the period. Kept so far: gross profit / assets in the
+top 30% (shown in the fund check). Rejected: residual momentum, 52-week-high nearness, sector momentum, market
+breadth, insider buying clusters. Results in `research_stats.json`.
 
 ## Install / update
 
