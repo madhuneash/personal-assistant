@@ -1,0 +1,4 @@
+name: assistant-stocks
+version: 0.1.0
+description: "stock_outlook: measured evidence on a stock (chart, its own history, event memory, drivers) for short- and long-term forecasts with reasons."
+kind: standalone

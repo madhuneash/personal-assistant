@@ -40,6 +40,16 @@ search:
   formats:
     - html
     - json
+engines:
+  # Google, DuckDuckGo and Brave block heavy use; these spread the load
+  - name: bing
+    disabled: false
+  - name: brave
+    disabled: false
+  - name: yahoo
+    disabled: false
+  - name: yandex
+    disabled: false
 EOF
 fi
 

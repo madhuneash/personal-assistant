@@ -1,0 +1,72 @@
+# Stock watchlist for assistant-stocks. The installed copy lives at ~/.assistant/stocks/watchlist.yaml (WSL);
+# edit that one. This file holds the two samples only.
+#
+# Per stock:
+#   ticker   Yahoo Finance symbol (US: NVDA; London: VOD.L; India NSE: RELIANCE.NS)
+#   name     company name as news writes it
+#   aliases  other names that mean this company in a headline (the ticker counts too)
+#   cik      SEC company number, US listings only (filings are read only when sec_contact is set below)
+#   feeds    the company's own press-release RSS feeds (original source)
+#   domains  the company's own web domains (original source)
+stocks:
+  - ticker: NVDA
+    name: NVIDIA
+    aliases: [Nvidia, Jensen Huang]
+    cik: 1045810
+    feeds: [https://nvidianews.nvidia.com/releases.xml]
+    domains: [nvidia.com, nvidianews.nvidia.com]
+  - ticker: SMCI
+    name: Super Micro Computer
+    aliases: [Supermicro, Super Micro]
+    cik: 1375365
+    feeds: [https://ir.supermicro.com/rss/pressrelease.aspx]
+    domains: [supermicro.com]
+
+# SEC asks automated readers to name a contact in the User-Agent ("Name email@example.com").
+# Empty: SEC filings are skipped.
+sec_contact: ""
+
+# Original sources for every stock: regulators and the wire services companies publish their own releases on.
+# A wire story counts as original only when it names the company.
+primary_domains: [sec.gov]
+wire_domains: [businesswire.com, prnewswire.com, globenewswire.com, accessnewswire.com]
+
+# Established newsrooms with editors and corrections policies. A story from one of these is kept only when
+# a second one (or an original source) reports the same thing. Aggregators (msn, yahoo) and blogs are not here.
+trusted_domains:
+  - reuters.com
+  - apnews.com
+  - bloomberg.com
+  - ft.com
+  - wsj.com
+  - cnbc.com
+  - barrons.com
+  - marketwatch.com
+  - nytimes.com
+  - washingtonpost.com
+  - theguardian.com
+  - bbc.co.uk
+  - bbc.com
+  - npr.org
+  - economist.com
+  - axios.com
+  - theinformation.com
+  - fortune.com
+  - businessinsider.com
+  - investors.com
+  - techcrunch.com
+  - theverge.com
+  - arstechnica.com
+  - cnn.com
+  - abcnews.com
+  - nikkei.com
+  - asia.nikkei.com
+  - scmp.com
+
+# Alert rules
+min_pattern_samples: 8     # a pattern must have happened this often on the stock before it counts
+min_pattern_edge: 0.05     # and beaten the chance rate by this much (0.05 = 5 points)
+max_pattern_p: 0.1         # and the chance of doing that well by luck must be at most this (10%)
+big_move_pct: 5            # a daily move this large is an alert on its own, once a day
+pending_hours: 48          # a single-source story waits this long for a second source, then is dropped
+max_items_per_stock: 3     # news items per alert
