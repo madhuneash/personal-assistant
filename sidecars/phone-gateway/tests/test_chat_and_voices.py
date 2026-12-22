@@ -92,15 +92,16 @@ def test_typed_chat_is_a_guest_until_the_password_then_the_owner(chat):
         assert "transcript" not in kinds
         assert (engine.whos[-1].role, engine.whos[-1].level) == ("guest", "off")
         assert unlock(ws, "wrong password")["type"] == "unlock_failed"
-        typed(ws, "and now?", key="made-up")
+        assert typed(ws, "and now?", key="made-up")[0] == "locked"  # the phone shows the lock again
         assert engine.whos[-1].role == "guest"
         answer = unlock(ws, PASSWORD)
         assert answer["type"] == "unlocked"
         typed(ws, "what did I spend last month", key=answer["key"])
         assert (engine.whos[-1].role, engine.whos[-1].level) == ("admin", "sure")
         ws.send_json({"type": "lock", "key": answer["key"]})
-        typed(ws, "again", key=answer["key"])
+        assert "locked" in typed(ws, "again", key=answer["key"])
         assert engine.whos[-1].role == "guest"
+        assert "locked" not in typed(ws, "as a guest")
 
 
 def test_a_key_works_only_for_the_phone_it_was_given_to_and_expires(chat):

@@ -17,15 +17,19 @@ beep means it has gone back to waiting for "Hello Assistant".
 - You can say the question in the same breath: "Hello Assistant, what time is it?"
 - Follow-ups need clear speech close to the phone, so talk in the background does not start a turn.
 - One button: the gold mic starts talking; while Assistant listens, thinks or speaks it is a red **stop** that ends everything at once. During a conversation the mic stays on, but only what you say while Assistant is listening is sent; what it hears while he thinks or speaks is dropped on the phone.
-- Leaving the app (home button, screen off, another app) stops all listening. Nothing runs in the background.
+- **Pause:** during a conversation a gold **pause** button sits beside the mic. It turns the mic off and stops Assistant
+  speaking; a question already asked is still answered and waits. Tap **▶** to carry on where you were: Assistant
+  finishes speaking, or listens for your next question. The 10-minute limit does not run while paused.
+- Leaving the app (home button, screen off, another app) stops all listening and pauses a conversation; when you
+  come back, tap **▶** to carry on. Nothing runs in the background.
 - The screen stays on while Assistant listens, thinks or speaks, and for a minute after so you can read the reply. Then it may sleep as usual, which ends listening.
 - Hands-free off: the big button works as before, one question per tap.
 
 ## This session's chat
 
-What you say and Assistant's replies show under the Assistant picture for the current session only. They are kept in
-memory, never saved on the phone, and cleared when you leave the app (home button, screen off, another app or
-closing it). **⋮ → Clear this chat** clears it sooner. Long-press a message to copy it.
+What you say and Assistant's replies show under the Assistant picture until you close the app. They are kept in memory
+only, never saved on the phone: leaving the app (home button, screen off, another app) keeps them; closing it
+(swiping it away, or force stop) clears them. Android may also close an app left in the background for a long time. **⋮ → Clear this chat** clears it sooner. Long-press a message to copy it.
 
 His picture stays still; while he speaks, gold rings spread out from it in time with his voice.
 
@@ -34,8 +38,9 @@ His picture stays still; while he speaks, gold rings spread out from it in time 
 Type in the box above the mic. Assistant answers typed messages the same way as spoken ones.
 
 - Without your password, typed chat is a **guest**: general answers only, never your private data.
-- Tap the **lock** (top right) and enter your password once; it lasts until you leave the app. Only the PC checks
-  it, against an Argon2id hash; the phone never stores it.
+- Tap the **lock** (top right) and enter your password once; it lasts until you close the app (at most 12
+  hours, or until the PC restarts; then the lock shows again). Only the PC checks it, against an Argon2id hash;
+  the phone never stores it.
 - Set or change the password on the PC: run `sidecars/phone-gateway/set-chat-password.cmd`. Five wrong tries in a
   row make that phone wait 15 minutes.
 
