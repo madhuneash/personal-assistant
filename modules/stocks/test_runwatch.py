@@ -156,3 +156,24 @@ def test_entry_plan_gives_levels_to_watch_in_a_downtrend():
     w = plan["levels_to_watch"]
     assert w["recent_low_3m"] < plan["price"] < w["first_sign_of_recovery_50d"] < w["uptrend_back_200d"]
     assert runwatch.plan_lines(plan, "$")[0].startswith("No tested buy price now")
+
+
+def test_nightly_warns_when_health_turns_weak_and_sets_buy_levels_for_healthy_leaders(market, tmp_path):
+    panel, benches = market
+    cfg = {"stocks": [{"ticker": "S9", "name": "Nine"}, {"ticker": "S0", "name": "Zero"}]}
+    state = {"status": {"S9": True, "S0": False}, "scan_sent": {}, "health": {"S9": "fair", "S0": "fair"}}
+    stats = {"pooled": {"ex252_mean": 5.7, "levels": {"pct5": {"fill": 0.5, "wait_ex252_mean": 5.2}}}}
+
+    def ask(tag, prompt):
+        return json.dumps({"verdict": "watch only", "direction": "down", "confidence": "low", "reasons": ["x"],
+                           "risks": ["y"], "views": [], "buy_note": ""})
+    grades = {"S9": "fair", "S0": "distressed"}
+    entries, new = runwatch.run_nightly(cfg, ask, lambda t: {}, panel, benches, state, stats,
+                                        health_for=lambda t: grades[t], now=datetime(2026, 1, 5, tzinfo=timezone.utc))
+    titles = {e["ticker"]: e["title"] for e in entries}
+    assert titles.get("S0") == "Down risk: company health turned weak"
+    assert new["health"] == grades
+    if new["status"].get("S9"):
+        lv = new["buy_levels"]["S9"]
+        assert lv["price"] < float(panel["S9"]["Close"].iloc[-1]) and lv["health"] == "fair"
+    assert "S0" not in new["buy_levels"]

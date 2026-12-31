@@ -8,7 +8,7 @@ import review
 import run
 from news import Item
 
-CFG = {"stocks": [{"ticker": "NVDA", "name": "NVIDIA", "aliases": ["Nvidia"]}],
+CFG = {"alert_mode": "trader", "stocks": [{"ticker": "NVDA", "name": "NVIDIA", "aliases": ["Nvidia"]}],
        "min_pattern_samples": 8, "min_pattern_edge": 0.05, "big_move_pct": 5, "pending_hours": 48,
        "max_items_per_stock": 3}
 NOW = datetime(2026, 12, 16, 15, 0, tzinfo=timezone.utc)
@@ -158,3 +158,13 @@ def test_every_hermes_request_is_a_new_conversation():
     import review
     a, b = review.session_id("assistant-stocks-backfill-nvda"), review.session_id("assistant-stocks-backfill-nvda")
     assert a != b and a.startswith("assistant-stocks-backfill-nvda-") and len(a) < 64
+
+
+def test_investor_mode_sends_down_risks_and_buy_openings_only():
+    down = [{"summary": "Guidance cut", "estimate": {"run": "bear"}}]
+    good = [{"summary": "Big contract", "estimate": {"run": "bull"}}]
+    assert run.investor_title([], [], True) is None                               # a move or pattern alone
+    assert run.investor_title(down, [-1], False).startswith("Down risk: Guidance cut")
+    assert run.investor_title(good, [1], False) is None                           # good news, no buy signal
+    assert run.investor_title(good, [1], True).startswith("Buy opening")          # good news on a leader
+    assert run.investor_title([{"summary": "Mixed"}], [0], True) is None

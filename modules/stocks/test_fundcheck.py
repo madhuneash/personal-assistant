@@ -108,3 +108,12 @@ def test_tested_reads_the_crash_risk_for_this_grade(tmp_path):
         "health": {"distressed": {"n": 10, "fell_40pct_or_more_share": 0.043, "beat_market_share": 0.56}}}))
     t = fundcheck.tested("distressed", {"altman_z2": 0.5}, tmp_path)
     assert "4.3%" in t["what_it_shows"] and "2.0%" in t["what_it_shows"] and "risk filter" in t["lesson"]
+
+
+def test_profitability_ranks_against_the_sp500_and_reads_the_research(tmp_path):
+    (tmp_path / "research_stats.json").write_text(json.dumps({"results": {
+        "gross profitability alone": {"all": {"excess_12m_mean_pct": 6.2}}, "any stock": {"all": {"excess_12m_mean_pct": 4.5}}}}))
+    p = fundcheck.profitability({"latest": {"gross_profit": 40, "assets": 100}}, tmp_path, cross=[0.1, 0.2, 0.3, 0.5])
+    assert p["gross_profit_to_assets"] == 0.4 and p["percentile_among_sp500"] == 0.75 and p["top_30pct"]
+    assert "+6.2%" in p["tested"] and "+4.5%" in p["tested"]
+    assert fundcheck.profitability({"latest": {"assets": 100}}, tmp_path).startswith("not available")

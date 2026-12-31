@@ -279,6 +279,27 @@ def with_ratios(years: list[dict]) -> list[dict]:
     return out
 
 
+def gp_cross_section(home: Path | None = None) -> list[float]:
+    """Gross profit / assets for S&P 500 members in the latest year of cached SEC frames, sorted."""
+    home = home or HOME
+    frames = home / "filings" / "frames"
+    tick = home / "filings" / "sec_tickers.json"
+    uni = home / "universe.json"
+    if not frames.exists() or not tick.exists() or not uni.exists():
+        return []
+    m = json.loads(tick.read_text(encoding="utf-8"))
+    sp = {m[x["ticker"]] for x in json.loads(uni.read_text(encoding="utf-8"))["lists"]["sp500"] if x["ticker"] in m}
+    for yr in range(date.today().year, 2008, -1):
+        g, a = frames / f"GrossProfit_CY{yr}.json", frames / f"Assets_CY{yr}Q4I.json"
+        if g.exists() and a.exists():
+            gp = {r["cik"]: float(r["val"]) for r in json.loads(g.read_text()).get("data", []) if r["cik"] in sp}
+            ta = {r["cik"]: float(r["val"]) for r in json.loads(a.read_text()).get("data", []) if r["cik"] in sp}
+            vals = sorted(gp[c] / ta[c] for c in gp if ta.get(c))
+            if len(vals) > 50:
+                return vals
+    return []
+
+
 def history(ticker: str, cfg: dict | None, stock: dict | None = None, client=None, home: Path | None = None) -> dict | None:
     """Official yearly accounts with ratios: SEC for US filers, else ESEF by LEI (from the watchlist or GLEIF)."""
     import httpx

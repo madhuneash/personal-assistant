@@ -258,3 +258,10 @@ def test_kronos_failure_does_not_stop_practice(db):
                                                            "high_pct": 5, "chance_pct": 55}]}),
                    lambda tk: PACK, log, today=MON, kronos_for=boom)
     assert log[0] == "NVDA: kronos failed (RuntimeError)" and "practice" in log[1]
+
+
+def test_practice_leaves_the_rest_for_the_next_run_when_out_of_time(db):
+    log, asked = [], []
+    learn.practice(db, {"stocks": [{"ticker": "NVDA", "name": "Nvidia"}]}, lambda t, p: asked.append(t), lambda tk: PACK,
+                   log, today=MON, out_of_time=lambda: True)
+    assert not asked and "out of time" in log[0]

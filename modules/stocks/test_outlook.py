@@ -146,3 +146,13 @@ def test_plugin_passes_the_entry_price():
         return P()
     plug.handle({"stock": "MCD", "entry_price": 250.5}, run=run)
     assert calls[0][-3:] == ["--entry", "250.5", "MCD"]
+
+
+def test_one_percent_helper_runs_without_a_model(monkeypatch, tmp_path):
+    import onepct
+    import pandas as pd
+    import yfinance as yf
+    monkeypatch.setattr(outlook, "HOME", tmp_path)  # never the real memory
+    monkeypatch.setattr(onepct, "load", lambda path=None: None)
+    monkeypatch.setattr(yf, "download", lambda *a, **k: pd.DataFrame({"Close": [1.0, 2.0]}))
+    assert outlook.one_percent("NVDA", pd.DataFrame()).startswith("not available")

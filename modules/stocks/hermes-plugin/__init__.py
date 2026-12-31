@@ -23,8 +23,10 @@ SCHEMA = {
         "check of the company (debt, cash, cash runway, dilution, Altman Z'', Piotroski F, years of official filings, valuation against sector "
         "peers, a buy / wait / look elsewhere verdict and healthier alternatives) and a sell plan (next resistance "
         "levels, how often they were reached, stops), and weekly, monthly and yearly chart reads against the market "
-        "and sector (trend, patterns completed and forming with their track records, counted odds). Call it whenever the owner asks where a stock is heading, "
-        "whether to buy or sell, what price to buy or sell at, when to sell a stock they hold, its next resistance "
+        "and sector (trend, patterns completed and forming with their track records, counted odds), and the 1% signal "
+        "(odds of trading 1% above the next open within a week, with tested results). Call it whenever the owner asks where a stock is heading, "
+        "whether to buy or sell, what price to buy or sell at, when to sell a stock they hold (pass entry_price "
+        "when they say what they paid), its next resistance "
         "or support, or what "
         "happens after a move. Then follow how_to_answer in the result. Works for any ticker; watchlist names "
         "like 'united health' are resolved. Use mode quick for any question up to 1 month ahead, buy or sell "
@@ -35,8 +37,9 @@ SCHEMA = {
         "type": "object", "required": ["stock"],
         "properties": {
             "stock": {"type": "string", "description": "Ticker (UNH, BNP.PA, BME.L) or watchlist name."},
-            "entry_price": {"type": "number", "description": "What the owner paid per share, when they say they "
-                                                             "hold the stock; shows their gain at each level."},
+            "entry_price": {"type": "number", "description": "Always set this when the owner says what they paid "
+                                                             "or bought at (\"I bought NVIDIA at 140\" -> 140): the sell "
+                                                             "plan then shows their gain at each level and their stops."},
             "mode": {"type": "string", "enum": ["quick", "full"],
                      "description": "quick (default): up to 1 month ahead, buy/sell questions included. "
                                     "full: only beyond 1 month, or when a detailed analysis is asked for."}},

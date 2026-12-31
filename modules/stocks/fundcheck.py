@@ -344,10 +344,33 @@ def check(tk: str, leader=None, downtrend: bool = False, extended: bool = False,
         cache.write_text(json.dumps(base, default=str), encoding="utf-8")
     base["suggested_verdict"] = verdict(base["screen"]["health"], leader, downtrend, extended, base["vs_sector_peers"])
     base["tested"] = tested(base["screen"]["health"], base["figures"], home)
+    base["gross_profitability"] = profitability(base.get("official_accounts"), home)
     base["how_measured"] = ("standard health screens (Altman Z'', Piotroski F, cash runway, dilution, interest cover) "
                             "from Yahoo's figures, filled from the official filings (SEC, or ESEF annual reports) "
                             "where Yahoo has none; `tested` is how each screen did on S&P 500 companies since 2010")
     return base
+
+
+def profitability(official, home: Path, cross: list[float] | None = None) -> dict | str:
+    """Gross profit / assets, where it ranks among S&P 500 companies, and what the research backtest found: the
+    one quality signal that beat the market in both halves of 2010-2025."""
+    y = (official or {}).get("latest") if isinstance(official, dict) else None
+    if not y or not y.get("gross_profit") or not y.get("assets"):
+        return "not available (the company does not report gross profit)"
+    import bisect
+    ratio = y["gross_profit"] / y["assets"]
+    if cross is None:
+        import filings
+        cross = filings.gp_cross_section(home)
+    pct = round(bisect.bisect_left(cross, ratio) / len(cross), 2) if cross else None
+    r = (_load(home / "research_stats.json", {}) or {}).get("results", {})
+    top, anyone = (r.get("gross profitability alone") or {}).get("all", {}), (r.get("any stock") or {}).get("all", {})
+    return {"gross_profit_to_assets": round(ratio, 3), "percentile_among_sp500": pct,
+            "top_30pct": None if pct is None else pct >= 0.7,
+            "tested": (f"S&P 500 stocks in the top 30% by this measure beat the market by {top['excess_12m_mean_pct']:+.1f}% "
+                       f"over 12 months on average against {anyone['excess_12m_mean_pct']:+.1f}% for any stock "
+                       f"(2010-2025, better in both halves, weaker since 2018); combining it with momentum did not "
+                       f"improve on momentum alone") if top and anyone else "not backtested yet (run: research.py)"}
 
 
 def fill_from_official(m: dict, official: dict | None) -> None:

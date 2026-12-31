@@ -349,12 +349,18 @@ WHY = {
                  "wants to hear about stocks that may be starting a bull run and are worth considering.",
     "lost_leader": "It has just stopped being a momentum leader. In tests that alone did not reliably predict further "
                    "falls, so say whether anything else (news, results, analysts) points to a real downturn.",
+    "health_down": "Its company health grade has just turned weak or distressed (debt, cash burn, dilution or "
+                   "distress score). In tests such companies fell 40% or more within a year 2 to 4 times as often as "
+                   "others, though the grade did not predict average returns. Say what changed and how serious it is.",
     "analyst_wave": "Analysts have turned sharply negative in the last 30 days (a wave of downgrades and target "
                     "cuts). In tests that modestly raised the chance of trailing the market over 6 months.",
 }
-TITLE = {"became_leader": "Bull run: now a momentum leader", "lost_leader": "Trend weakening: no longer a momentum leader",
-         "analyst_wave": "Bear warning: wave of analyst downgrades",
-         "candidate": "New bull-run candidate (not on your list)"}
+TITLE = {"became_leader": "Buy signal: now a momentum leader",
+         "lost_leader": "Down risk: no longer a momentum leader",
+         "analyst_wave": "Down risk: wave of analyst downgrades",
+         "health_down": "Down risk: company health turned weak",
+         "candidate": "Buy idea: new momentum leader (not on your list)"}
+WEAK = ("weak", "distressed")
 
 
 def facts(kind: str, reading: dict, stats: dict | None, ticker: str, wave: dict | None = None) -> dict:
@@ -423,7 +429,9 @@ def alert(kind: str, stock: dict, daily: pd.DataFrame, plan: dict | None, verdic
     return {
         "id": f"{int(now.timestamp())}-{uuid.uuid4().hex[:6]}", "time": now.isoformat(timespec="seconds"),
         "kind": f"runwatch_{kind}", "ticker": stock["ticker"], "name": stock.get("name") or stock["ticker"],
-        "title": TITLE[kind] + (f": {verdict['verdict']}" if verdict and kind == "candidate" else ""),
+        "title": (TITLE[kind] + (f": {verdict['verdict']}" if verdict and kind == "candidate" else "")
+                  + (" (but company health is weak: higher crash risk)" if kind == "became_leader"
+                     and reading.get("health_grade") in WEAK else "")),
         "price": {"last": round(float(c.iloc[-1]), 2), "change_pct": round(float(c.iloc[-1] / c.iloc[-2] - 1) * 100, 2),
                   "date": str(c.index[-1].date())},
         "news": news, "signals": [],
@@ -434,7 +442,8 @@ def alert(kind: str, stock: dict, daily: pd.DataFrame, plan: dict | None, verdic
 
 
 def run_nightly(cfg: dict, ask, pack_for, panel: dict, benches: dict, state: dict, stats: dict | None,
-                db=None, waves=None, now: datetime | None = None, log: list | None = None) -> tuple[list, dict]:
+                db=None, waves=None, now: datetime | None = None, log: list | None = None,
+                health_for=None) -> tuple[list, dict]:
     """Everything after the download; network and agent injected for tests. Returns (inbox entries, new state)."""
     import learn
     now = now or datetime.now(timezone.utc)
@@ -453,6 +462,41 @@ def run_nightly(cfg: dict, ask, pack_for, panel: dict, benches: dict, state: dic
             waved[t] = now.timestamp()
             today.setdefault(t, {})["analysts_30d"] = w
     state["waves"] = waved
+    # company health on the watchlist: a turn to weak or distressed is a down risk (crash risk 2-4x in tests)
+    health = dict(state.get("health", {}))
+    grades = {}
+    for t in stocks:
+        try:
+            grades[t] = health_for(t) if health_for else None
+        except Exception:
+            grades[t] = None
+        g = grades[t]
+        if g is None:
+            continue
+        if t in health and health[t] not in WEAK and g in WEAK:
+            events.append(("health_down", t))
+            today.setdefault(t, {})["health"] = {"was": health[t], "now": g}
+        health[t] = g
+    state["health"] = health
+    # buy prices for the live feed: each healthy watchlist leader's tested dip level
+    levels = {}
+    for t in leaders:
+        if grades.get(t) in WEAK or t not in panel:
+            continue
+        try:
+            plan = entry_plan(panel[t], stats, t)
+        except Exception:
+            continue
+        if plan.get("downtrend"):
+            continue
+        w = plan.get("if_you_wait") or {}
+        price = w.get("price") or (plan["best_price"] if plan.get("best_price_rule") != "buy now" else None)
+        if price:
+            levels[t] = {"price": price, "rule": w.get("rule") or plan.get("best_price_rule"),
+                         "dip_odds": w.get("dip_odds", plan.get("dip_odds")),
+                         "trend_fails_below": plan.get("trend_fails_below"), "health": grades.get(t),
+                         "set": now.date().isoformat()}
+    state["buy_levels"] = levels
     cands = sorted([e for e in events if e[0] == "candidate"], key=lambda e: (
         panel[e[1]]["Close"].iloc[-1] / panel[e[1]]["Close"].rolling(50).mean().iloc[-1] - 1 > EXTENDED,
         -(today[e[1]]["rank"] or 0)))
@@ -467,6 +511,8 @@ def run_nightly(cfg: dict, ask, pack_for, panel: dict, benches: dict, state: dic
         daily = panel[t]
         plan = entry_plan(daily, stats, t) if kind in ("became_leader", "candidate") else None
         reading = today.get(t, {})
+        if grades.get(t):
+            reading["health_grade"] = grades[t]
         try:
             pack = pack_for(t)
         except Exception as e:
@@ -497,6 +543,13 @@ def run_nightly(cfg: dict, ask, pack_for, panel: dict, benches: dict, state: dic
                              est={**v, "reasoning": "; ".join(verdict["reasons"])[:600]}, made=now.date(),
                              raw={"kind": kind, **v})
     return entries, state
+
+
+def health_grade(t: str, cfg: dict) -> str | None:
+    """The fund check's health grade for a watchlist stock (cached 12 hours)."""
+    import fundcheck
+    stock = next((s for s in cfg["stocks"] if s["ticker"] == t), {"ticker": t})
+    return fundcheck.check(t, cfg=cfg, stock=stock)["screen"]["health"]
 
 
 def GUARD() -> str:
@@ -561,7 +614,7 @@ def main(argv: list[str]) -> int:  # pragma: no cover - network and agent
             entries, state = run_nightly(
                 cfg, lambda tag, p: review.ask(client, f"assistant-stocks-{tag.lower()}", p, timeout_s=900),
                 lambda t: outlook.build(t, cfg), panel, benches, state, stats, db=db,
-                waves=analyst_wave, log=log)
+                waves=analyst_wave, log=log, health_for=lambda t: health_grade(t, cfg))
         state.pop("universe_names", None)
         save_json(HOME / "runwatch_state.json", state)
         if entries:
