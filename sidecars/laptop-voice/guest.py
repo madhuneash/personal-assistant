@@ -11,6 +11,7 @@ import numpy as np
 
 from clock import clock_line
 from guardrails import guard
+from input_guard import REFUSE_INJECTION, TOO_MANY, RateLimiter, injection, sanitize, transcript_problem
 from skills import load_skills
 from voiceid import Who, _unit
 from waitplan import needs_reasoning
@@ -96,6 +97,8 @@ class Router:
         self.verified_name: str | None = None
         self.notes = load_skills(cfg)
         self.cfg, self._guest = cfg, None
+        self.limiter = RateLimiter((cfg.get("limits") or {}).get("per_minute"))
+        self.refused: list[str] = []  # kinds of refused input this run, for metrics (never the words)
         if not self.enabled:
             return
         from voiceid import Embedder, VoiceStore
@@ -138,14 +141,27 @@ class Router:
             return Who("admin", name, "sure", best, round(same, 2))
         return Who(who.role, who.name, who.level, who.score, round(same, 2))
 
-    def reply(self, who, text: str, admin_stream):
-        yield from guard(self._reply(who, text, admin_stream))
+    def reply(self, who, text: str, admin_stream, confidence: float | None = None):
+        """`confidence`: the speech recogniser's (0-1), or None for typed text."""
+        yield from guard(self._reply(who, text, admin_stream, confidence))
 
-    def _reply(self, who, text: str, admin_stream):
+    def _reply(self, who, text: str, admin_stream, confidence: float | None = None):
         """`admin_stream(text)` is only ever called for a sure match with the enrolled admin."""
         if who is None:
             who = UNVERIFIED
         is_admin = who.role == "admin" and who.level == "sure"
+        # Checked before anything else, for everyone: no model, tool or note sees input that fails here.
+        text = sanitize(text)
+        problem = transcript_problem(text, confidence)
+        if problem is None and (kind := injection(text)):
+            self.refused.append(kind)  # the kind only, never the words
+            problem = REFUSE_INJECTION
+        if problem is None and not self.limiter.allow("admin" if is_admin else "guest", who.name):
+            problem = TOO_MANY
+        if problem is not None:
+            self.admin_until = 0.0  # a refused turn ends any carry-over
+            yield problem
+            return
         if self.notes and is_admin:
             answer = self.notes.handle(text)
             if answer is not None:  # handled here: the model never sees it, nor does the carry-over
