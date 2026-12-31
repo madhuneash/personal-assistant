@@ -20,7 +20,7 @@ else talks to the local model only.
 | `modules/calendar/` | Calendar by voice | Python | `tests/` |
 | `modules/linkedin/` | LinkedIn post drafts and picture cards | Python | `tests/` |
 | `modules/page-reader/` | Hermes plugin that reads web pages and documents locally | Python | `tests/` |
-| `modules/stocks/` | Hourly stock watchlist check in Ubuntu: chart patterns with their track record, verified news, event memory (confirmed and unconfirmed) and estimates, live prices, self-teaching; Hermes tool `stock_outlook` with quick answers | Python | `test_*.py` (in Ubuntu: `modules/stocks/install.ps1 -TestsOnly`) |
+| `modules/stocks/` | Hourly stock watchlist check in Ubuntu: chart patterns with their track record, verified news, event memory (confirmed and unconfirmed) and estimates, live prices, a self-teaching 1% signal and Monday buy prices; Hermes tool `stock_outlook` with quick answers | Python | `test_*.py` (in Ubuntu: `modules/stocks/install.ps1 -TestsOnly`) |
 | `autostart/` | Starts everything at Windows sign-in (scheduled tasks and systemd units) | cmd, bash | |
 | `scripts/` | Installers, the app art, the test runner and the private-data check | bash, PowerShell, Python | |
 | `docs/` | Design decisions, the data-service design, and the Hermes feature review | Markdown | |
@@ -63,9 +63,17 @@ and tools come from an agent such as Hermes.
 your bank statements, with a Windows dashboard and an Android app. It works fully on its own. It can
 also give this assistant (or any agent that supports **MCP** tools) read-only tools for your totals,
 spending and budgets. Its `personal-agent/money_tracker_bridge.py` is added to the agent as an MCP
-server, so you can ask "how much did I spend on groceries this month?" by voice. The tools are off
+server, so you can ask "how much did I spend on groceries this month?" or "what is left on my gift
+cards?" by voice. The tools are off
 until you turn them on, and they work with a local model only. Setup:
 [money tracker's assistant guide](../../../money-tracker/blob/main/docs/ASSISTANT.md).
+
+## Farm Manager
+
+[Farm Manager](../../../farm-manager) is a separate app for small farms, with its own website and Android apps. It also
+offers this assistant (or any agent that supports **MCP** tools) its records: ask "which goats are due this month?", or
+say "log 12 eggs today". It shows an entry before saving it, and can't delete anything. Setup:
+[Farm Manager's assistant guide](../../../farm-manager/blob/main/docs/ASSISTANT.md).
 
 ## Running the tests
 
